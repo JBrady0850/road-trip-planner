@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.1";
+  const APP_VERSION = "0.8.2";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -1009,7 +1009,9 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
     let dismissed = false; try { dismissed = localStorage.getItem(HINT) === "hide"; } catch (e) { }
     const show = !d.installed && !dismissed && d.hosted && (d.ios || d.android || installEvt);
     box.hidden = !show;
-    box.innerHTML = show ? `<div><strong>Use it like an app.</strong> Add Road Trip Planner to your home screen so it opens full screen, works offline, and keeps your saved trips.${installSteps(d)}</div><button class="btn ghost small" data-act="hideInstall" aria-label="Hide install tips">Not now</button>` : "";
+    // One short prompt (John, 2026-11-01); the full steps stay in Settings > Use on a tablet or phone.
+    const how = d.ios ? "In Safari, tap Share, then <b>Add to Home Screen</b>." : "Tap <b>Install app</b>, or use Chrome's three dots menu.";
+    box.innerHTML = show ? `<div class="install-line"><strong>Use it like an app.</strong> ${how}</div>${installEvt ? '<button class="btn small" data-act="install">Install app</button>' : ""}<button class="btn ghost small" data-act="hideInstall" aria-label="Hide install tips">Not now</button>` : "";
   }
   function vDevices() {
     const d = device(), here = location.href.split("#")[0].split("?")[0];

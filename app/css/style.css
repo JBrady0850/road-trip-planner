@@ -5,7 +5,7 @@
    Android), so nothing is downloaded. */
 :root {
   --sign: #0b6b3a; --sign-deep: #08532d; --sign-ink: #ffffff;
-  --bg: #eef2ee; --panel: #ffffff; --ink: #16211b; --muted: #55625b; --line: #d3dcd5;
+  --bg: #dfe5df; --panel: #f3f6f3; --ink: #16211b; --muted: #515e57; --line: #cbd5cd;
   --accent: #0b6b3a; --accent-2: #f2b705; --accent-ink: #ffffff;
   --brown: #5b3a1e; --water: #2f7ea8; --service: #1f5fa8; --caution: #f2b705; --caution-ink: #1d1a0a;
   --err: #b3261e; --warn: #8a5a00; --info: #1f5fa8; --ok: #2f6b3b;
@@ -15,16 +15,22 @@
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --sign: #0b5a31; --sign-deep: #07401f; --sign-ink: #f2f7f3;
+  :root:not([data-theme="light"]) {--sign: #0b5a31; --sign-deep: #07401f; --sign-ink: #f2f7f3;
     --bg: #0f1512; --panel: #17201b; --ink: #e6eee8; --muted: #9fb0a6; --line: #2a3630;
     --accent: #47b37a; --accent-2: #f2b705; --accent-ink: #08140d;
     --brown: #c9a07a; --water: #6fb3d6; --service: #8cb8ea; --caution: #f2b705; --caution-ink: #1d1a0a;
     --err: #ff8a7d; --warn: #f0c060; --info: #8cb8ea; --ok: #8fd19e;
     --sky-top: #1b3a4f; --sky-low: #2c4a52; --hill-far: #2f4b3e; --hill-near: #1f5a38; --sand: #6b5c3a; --rock: #8a4a2a;
-    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 14px rgba(0,0,0,.3); color-scheme: dark;
-  }
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 14px rgba(0,0,0,.3); color-scheme: dark;}
 }
+:root[data-theme="dark"] {--sign: #0b5a31; --sign-deep: #07401f; --sign-ink: #f2f7f3;
+    --bg: #0f1512; --panel: #17201b; --ink: #e6eee8; --muted: #9fb0a6; --line: #2a3630;
+    --accent: #47b37a; --accent-2: #f2b705; --accent-ink: #08140d;
+    --brown: #c9a07a; --water: #6fb3d6; --service: #8cb8ea; --caution: #f2b705; --caution-ink: #1d1a0a;
+    --err: #ff8a7d; --warn: #f0c060; --info: #8cb8ea; --ok: #8fd19e;
+    --sky-top: #1b3a4f; --sky-low: #2c4a52; --hill-far: #2f4b3e; --hill-near: #1f5a38; --sand: #6b5c3a; --rock: #8a4a2a;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 14px rgba(0,0,0,.3); color-scheme: dark;}
+
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 body { min-height: 100vh; display: flex; flex-direction: column; }
@@ -186,7 +192,13 @@ main:focus { outline: none; }
 
 /* footer: the brown of park and recreation signs */
 .foot { background: var(--brown); color: #fff; margin-top: 18px; padding: 18px max(16px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-@media (prefers-color-scheme: dark) { .foot { background: #2b1d10; } .exp { background: #2a2614; background: color-mix(in srgb, var(--caution) 14%, var(--panel)); } }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .foot {background: #2b1d10;}
+  :root:not([data-theme="light"]) .exp {background: #2a2614; background: color-mix(in srgb, var(--caution) 14%, var(--panel));}
+}
+:root[data-theme="dark"] .foot {background: #2b1d10;}
+:root[data-theme="dark"] .exp {background: #2a2614; background: color-mix(in srgb, var(--caution) 14%, var(--panel));}
+
 .foot-in { max-width: 1040px; margin: 0 auto; }
 .foot-brand { margin: 0 0 8px; font: 700 1.1rem/1.2 var(--display); }
 .foot-links { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
@@ -195,7 +207,13 @@ main:focus { outline: none; }
 
 @media print { .install, .top, .noprint, #toast, .hero, .foot { display: none !important; } body { background: #fff; color: #000; } .card { box-shadow: none; break-inside: avoid; } }
 @media (max-width: 600px) { .top { position: static; } main { padding: 12px; } .stop { grid-template-columns: 28px 1fr; } .sign { margin: 12px; padding: 12px 14px 14px; } .sign h1 { font-size: 1.8rem; } .hero { min-height: 190px; } }
-@media (prefers-color-scheme: dark) { .rank.pin, .rank.pin .ico, .pick .best-tag { color: #10202f; } .rank.pin { box-shadow: inset 0 0 0 2px var(--service), inset 0 0 0 3.5px #10202f; } }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rank.pin, :root:not([data-theme="light"]) .rank.pin .ico, :root:not([data-theme="light"]) .pick .best-tag {color: #10202f;}
+  :root:not([data-theme="light"]) .rank.pin {box-shadow: inset 0 0 0 2px var(--service), inset 0 0 0 3.5px #10202f;}
+}
+:root[data-theme="dark"] .rank.pin, :root[data-theme="dark"] .rank.pin .ico, :root[data-theme="dark"] .pick .best-tag {color: #10202f;}
+:root[data-theme="dark"] .rank.pin {box-shadow: inset 0 0 0 2px var(--service), inset 0 0 0 3.5px #10202f;}
+
 /* fishing license links */
 .fish-license { display: flex; gap: 6px; align-items: flex-start; margin: 8px 0 0; } .fish-license .ico { color: var(--water); flex: none; }
 .fish-card { border-left: 6px solid var(--water); } .fish-card h2 { display: flex; gap: 8px; align-items: center; } .fish-card .ico.big { color: var(--water); }
@@ -225,10 +243,31 @@ main:focus { outline: none; }
 .uq-group { margin-top: 12px; } .uq-group h3 { margin: 4px 0 0; } .uq-group > p { margin: 0 0 4px; }
 .uq-opt ul { margin: 4px 0 0; padding-left: 1.1em; }
 .uq-ai { border-top: 3px solid var(--service); padding-top: 4px; }
-@media (prefers-color-scheme: dark) { .tag.ai { color: #08140d; } .tag.near { color: #1d1a0a; } }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .tag.ai {color: #08140d;}
+  :root:not([data-theme="light"]) .tag.near {color: #1d1a0a;}
+}
+:root[data-theme="dark"] .tag.ai {color: #08140d;}
+:root[data-theme="dark"] .tag.near {color: #1d1a0a;}
+
 /* plan check rows with Fix and Override (v0.8.1) */
 .finding { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .finding .grow { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .finding-act { gap: 6px; }
 .finding.over { opacity: .75; }
 .fixbar { margin: 8px 0; gap: 8px; }
+
+/* 0.8.2: theme switch, one swipeable tab row and 44 px targets on phones, one-line install prompt */
+.theme-sel { margin-left: auto; font: 600 14px/1 system-ui, sans-serif; color: var(--sign-ink); background: transparent;
+  border: 1px solid rgba(255,255,255,.45); border-radius: 999px; padding: 6px 10px; min-height: 36px; cursor: pointer; }
+.theme-sel option { color: #16211b; background: #fff; }
+.install { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; }
+.install .install-line { flex: 1 1 240px; }
+@media (max-width: 640px) {
+  #tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
+  #tabs::-webkit-scrollbar { display: none; }
+  #tabs button { flex: 0 0 auto; min-height: 44px; }
+  .chip, .btn, .btn.small, .theme-sel, details.more > summary { min-height: 44px; }
+  input[type=checkbox] { width: 22px; height: 22px; }
+}
