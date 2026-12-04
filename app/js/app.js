@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.4";
+  const APP_VERSION = "0.8.5";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -222,11 +222,11 @@
     const buf = [30, 45, 60, 90].map(m => `<option value="${m}" ${+c.buffer === m ? "selected" : ""}>${m} minutes</option>`).join("");
     return `<div class="row">${field("Port", `<select data-bind="profile.cruise.portId" data-rescore="1"><option value="">Not listed: type it on the right</option>${ports}</select>`)}
         ${field("Port not listed? Type the port or town", `<div class="row"><input type="text" data-bind="profile.cruise.typed" value="${esc(c.typed)}" placeholder="e.g. Saguenay" autocomplete="off" enterkeyhint="go"><button class="btn" data-act="cruiseFind">Find</button></div>`)}</div>
-        <div class="row">${field("Port date", `<input type="date" data-bind="profile.cruise.date" data-rescore="1" value="${esc(cruiseDate())}">`)}
-        ${field("Ship arrives", `<input type="time" data-bind="profile.cruise.arrive" data-rescore="1" value="${esc(c.arrive)}">`)}
-        ${field("Ship leaves", `<input type="time" data-bind="profile.cruise.depart" data-rescore="1" value="${esc(c.depart)}">`)}
-        ${field("All aboard before departure", `<select data-bind="profile.cruise.buffer" data-rescore="1">${buf}</select>`)}
-        ${field("Cruise line", `<select data-bind="profile.cruise.line" data-rescore="1">${lines}</select>`)}</div>
+        <div class="row">${field("Port date", `<input type="date" data-bind="profile.cruise.date" data-live="1" value="${esc(cruiseDate())}">`)}
+        ${field("Ship arrives", `<input type="time" data-bind="profile.cruise.arrive" data-live="1" value="${esc(c.arrive)}">`)}
+        ${field("Ship leaves", `<input type="time" data-bind="profile.cruise.depart" data-live="1" value="${esc(c.depart)}">`)}
+        ${field("All aboard before departure", `<select data-bind="profile.cruise.buffer" data-live="1">${buf}</select>`)}
+        ${field("Cruise line", `<select data-bind="profile.cruise.line" data-live="1">${lines}</select>`)}</div>
         <p class="small muted">Use the times on your ship's daily schedule. Most ships want everyone aboard 30 to 60 minutes before they leave.</p>`;
   }
   function vCruise() {
@@ -238,6 +238,15 @@
       <div id="cruiseOut" aria-live="polite">${cruiseOut()}</div>`;
   }
   let cruiseLooking = null; // the text being looked up, so a second Enter or Find does not ask again
+  // After a port search, the pages that hold the ship's time boxes update only the port
+  // list and the plan, so a time being set while the map answers is never rebuilt.
+  function cruiseRedraw() {
+    if (st.tab === "cruise" || st.tab === "interview") {
+      const s = $("#view [data-bind='profile.cruise.portId']"); if (s) s.value = st.profile.cruise.portId || "";
+      const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut();
+      st.recs = []; persist();
+    } else if (st.tab === "destinations") render(); else persist();
+  }
   async function cruiseFind() {
     const c = st.profile.cruise, f = $("[data-bind='profile.cruise.typed']"); if (f) c.typed = f.value;
     const q = (c.typed || "").trim();
@@ -245,7 +254,7 @@
     if (cruiseLooking === q) return;
     // The list is checked first (it needs no network), so a text looked up before the list knew its spelling still finds the port.
     const listed = RT.matchPort(q, RT_PORTS);
-    if (listed) { c.portId = listed.id; c.place = null; toast(`${listed.name} is on the port list`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
+    if (listed) { c.portId = listed.id; c.place = null; toast(`${listed.name} is on the port list`); cruiseRedraw(); return; }
     if (c.place && c.place.q === q && (c.place.listed ? c.place.listed === c.portId : !c.portId && !c.place.failed)) return; // already looked up: Nominatim is asked once per text
     c.portId = ""; c.place = null; toast(`Looking up ${q}…`);
     let r = null, failed = false;
@@ -254,10 +263,10 @@
     if ((c.typed || "").trim() !== q || c.portId) return; // changed while the map answered: ignore this answer
     // The map found a listed port under another spelling ("Georgetown, Cayman Islands"): use the listed port.
     const near = r && RT.nearListedPort(r, RT_PORTS);
-    if (near) { c.portId = near.id; c.place = { q, listed: near.id }; toast(`Using ${near.name}, the listed port nearby`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
+    if (near) { c.portId = near.id; c.place = { q, listed: near.id }; toast(`Using ${near.name}, the listed port nearby`); cruiseRedraw(); return; }
     if (r) { const ab = r.state && RT_STATE_BY_NAME[r.state.toLowerCase()]; c.place = { q, label: [r.label.split(",")[0].trim(), ab ? ab.abbr : (r.state || r.country)].filter(Boolean).join(", "), lat: r.lat, lon: r.lon, abbr: ab ? ab.abbr : "", cc: r.cc || "" }; }
     else { c.place = { q, missing: true, failed }; toast(failed ? `Could not look up ${q} right now. Check the connection and try again.` : `Could not find ${q}. Check the spelling, or pick a port from the list.`); }
-    if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist();
+    cruiseRedraw();
   }
 
   // ---------- interview ----------
@@ -710,16 +719,36 @@
   }
 
   // ---------- actions ----------
-  async function searchInto(q, targetSel, onPick) {
+  // `note(found)` adds a line under the answer: found is true when the search listed places.
+  // An answer that arrives after a newer search in the same box is dropped (lesson L-029).
+  const searchSeq = {};
+  async function searchInto(q, targetSel, onPick, note = () => "") {
     const box = $(targetSel); if (!q.trim()) return;
+    const n = searchSeq[targetSel] = (searchSeq[targetSel] || 0) + 1, stale = () => searchSeq[targetSel] !== n || !box.isConnected;
     box.innerHTML = `<p class="muted small">Searching…</p>`;
     try {
       const res = await RT.services.geocode(q);
-      if (!res.length) { box.innerHTML = `<p class="small">No match. Try adding the city and state.</p>`; return; }
-      box.innerHTML = `<div class="results">${res.map((r, i) => `<button data-pick="${i}">${esc(r.label)}</button>`).join("")}</div>`;
+      if (stale()) return;
+      if (!res.length) { box.innerHTML = note(false) || `<p class="small">No match. Try adding the city and state.</p>`; return; }
+      box.innerHTML = `<div class="results">${res.map((r, i) => `<button data-pick="${i}">${esc(r.label)}</button>`).join("")}</div>${note(true)}`;
       box.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => onPick(res[+b.dataset.pick]));
-    } catch (e) { box.innerHTML = `<p class="small lvl WARN">Place search is unavailable (${esc(e.message)}). You can still type an address; links will use it.</p>`; }
+    } catch (e) { if (stale()) return; box.innerHTML = `<p class="small lvl WARN">Place search is unavailable (${esc(e.message)}). You can still type an address; links will use it.</p>${note(false)}`; }
   }
+  // Home is a town in the United States. A cruise port outside it typed there ("Georgetown,
+  // Cayman Islands") gets a button that opens Cruise Day with that port.
+  // Ports in US territories (Puerto Rico, the US Virgin Islands) are US homes. When the US
+  // search did find places ("Naples", "Victoria"), the offer shows only if the text also
+  // names the port's country ("Nassau, Bahamas").
+  const US_CC = new Set(["us", "pr", "vi", "gu", "as", "mp"]);
+  const plain = x => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const homePortNote = q => found => {
+    const port = RT.matchPort(q, RT_PORTS); if (!port || US_CC.has(port.cc)) return "";
+    if (found) { // the country must be named apart from the port's own name ("Naples" alone names a Florida town)
+      let rest = ` ${plain(q)} `; [port.name, port.name.split(" (")[0], port.name.split(", ")[0], ...(port.aka || [])].map(plain).filter(Boolean).sort((a, b) => b.length - a.length).forEach(n => { rest = rest.replace(` ${n} `, " "); });
+      if (!rest.includes(` ${plain(port.country)} `)) return ""; }
+    return `<p class="small">${found ? "Looking for the cruise port? " : "Road trips start from a town in the United States. "}<b>${esc(port.name)}</b> is a cruise port on the list.</p>
+      <button class="btn" data-act="homePortDay" data-k="${esc(port.id)}">Plan a day ashore in ${esc(port.name)}</button>`;
+  };
 
   // A rough zone from the day's first located stop (RT.dayTZ); a weather check supplies the exact zone.
   function stampTZ(trip) { trip.days.forEach(d => { if (!d.tz) { const z = RT.dayTZ(d); if (z) d.tz = z; } }); }
@@ -869,7 +898,8 @@
       days.forEach(i => delete st.routes[t.days[i].date]); r.picked.clear(); r.shown = null; runCheck(); render();
       const ok = await routeDays([...days]); toast(addedNote(n, days.size, ok));
     },
-    homeSearch: () => searchInto($("#homeQ").value, "#homeResults", r => { const ab = r.state && RT_STATE_BY_NAME[r.state.toLowerCase()]; setHome({ label: [r.label.split(",")[0].trim(), ab ? ab.abbr : r.state].filter(Boolean).join(", "), lat: r.lat, lon: r.lon, state: r.state }); }),
+    homeSearch: () => searchInto($("#homeQ").value, "#homeResults", r => { const ab = r.state && RT_STATE_BY_NAME[r.state.toLowerCase()]; setHome({ label: [r.label.split(",")[0].trim(), ab ? ab.abbr : r.state].filter(Boolean).join(", "), lat: r.lat, lon: r.lon, state: r.state }); }, homePortNote($("#homeQ").value)),
+    homePortDay: el => { const p = RT_PORTS.find(x => x.id === el.dataset.k); if (!p) return; const c = st.profile.cruise; c.portId = p.id; c.place = null; c.typed = ""; setTab("cruise"); toast(`${p.name}: add the ship's times`); },
     homeClear: () => { st.profile.home = { label: "", lat: null, lon: null, state: "" }; st.recs = []; render(); },
     locateMe: async () => {
       toast("Asking this device for its location…");
@@ -1041,15 +1071,26 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
 
   // ---------- events ----------
   view.addEventListener("click", e => { const el = e.target.closest("[data-act]"); if (el && el.tagName !== "INPUT" && actions[el.dataset.act]) { e.preventDefault(); actions[el.dataset.act](el); } });
+  /* The ship's date and times, the all-aboard buffer, and the line save on every input and
+     change and refresh only the plan below them. The fields are never rebuilt while the
+     traveler sets them: on an Android phone, rebuilding a time box while its picker was
+     open put the old time back. */
+  const liveCruise = el => { if (!el.value && (el.type === "time" || el.type === "date")) return; if (String(getPath(el.dataset.bind) ?? "") === el.value) return;
+    setPath(el.dataset.bind, el.value); st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); persist(); };
   const fbInput = e => { const el = e.target; if (el.dataset && el.dataset.fb) { st.fb[el.dataset.fb] = el.type === "checkbox" ? el.checked : el.value; persist(); }
-    if (el.dataset && el.dataset.uq && st.uq) st.uq.a[el.dataset.uq] = el.value; };
+    if (el.dataset && el.dataset.uq && st.uq) st.uq.a[el.dataset.uq] = el.value;
+    if (el.dataset && el.dataset.live) liveCruise(el); };
   view.addEventListener("input", fbInput);
+  // A date or time box left empty shows the value the plan still uses.
+  view.addEventListener("focusout", e => { const el = e.target; if (!el.dataset || !el.dataset.live || el.value || !/^(date|time)$/.test(el.type)) return;
+    el.value = el.type === "date" ? cruiseDate() : String(getPath(el.dataset.bind) || ""); });
   view.addEventListener("change", e => {
     fbInput(e);
     const el = e.target;
     if (el.dataset.recday != null && st.rec) st.rec.picked.set(el.dataset.recday, +el.value);
     if (el.dataset.where) { const cruise = el.value === "@cruise"; st.profile.cruise.on = cruise; if (!cruise) st.profile.destState = el.value; st.recs = [];
       if (!cruise && st.tab === "destinations" && cityNow()) { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } else render(); }
+    if (el.dataset.live) return; // saved by fbInput above, without rebuilding the page
     if (el.dataset.bind && !el.dataset.where) { let v = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? 0 : +el.value) : el.value; if (el.dataset.bind === "month") v = v ? +v : null; setPath(el.dataset.bind, v); if (el.dataset.rescore || el.dataset.bind === "startDate" || el.dataset.bind === "nights") st.recs = [];
       if (el.dataset.city || (el.dataset.bind === "profile.destState" && cityNow())) { st.recs = []; if (st.tab === "destinations") { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } else if (el.dataset.city) persist(); else render(); }
       else if (el.dataset.rescore) render(); else persist(); }

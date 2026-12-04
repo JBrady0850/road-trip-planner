@@ -114,8 +114,10 @@ works: upload the `app` folder as is.
 
 ## What it does
 
-1. **Three questions:** where you start (type a town, or tap **Use my location**),
-   when, where, and for how many nights, and what you enjoy. **Where to** takes a
+1. **Three questions:** where you start (type a town in the United States, or tap
+   **Use my location**; a cruise port outside the US typed there, such as "Georgetown,
+   Cayman Islands", gets a button that plans that port day), when, where, and for how
+   many nights, and what you enjoy. **Where to** takes a
    state, and a **City** when you already know the town: a catalog town (with
    suggestions as you type) goes straight to the top, and any other town is looked
    up on the map and built from the catalog places within about an hour's drive.
@@ -226,7 +228,8 @@ works: upload the `app` folder as is.
    within 5 km of a listed port in the same country, that port is used. Any
    other port borrows the places of listed ports in the same country within
    about an hour in a straight line; some may be across water, so check that you can
-   reach each one. Enter when the ship arrives and leaves; the app allows
+   reach each one. Enter when the ship arrives and leaves (each time saves as you set
+   it, and the plans update below); the app allows
    15 minutes to get off the ship, extra time for tender boats, and an all-aboard
    buffer you choose (30 to 90 minutes). It fits places that match the same 24
    interests between those times; when too few match, it fills the day with other
