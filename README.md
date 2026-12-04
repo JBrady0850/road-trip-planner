@@ -220,9 +220,10 @@ works: upload the `app` folder as is.
    Hawaii, US homeports, the Mediterranean and Atlantic islands, Northern Europe and
    the British Isles, Asia and the Pacific, and Africa and the Middle East. Or type
    the port or town and tap **Find** (or press Enter or Go): a name on the list, such
-   as "Montego Bay Jamaica" or "Rome", picks that port, written as one word or two
-   ("Georgetown" or "George Town"). A name the list does not know is found on
-   OpenStreetMap; when the map answer lands on a listed port, that port is used. Any
+   as "Montego Bay Jamaica" or "Rome", picks that port; a name ending in town, port
+   or ville matches written as one word or two ("Georgetown" or "George Town"). A
+   name the list does not know is found on OpenStreetMap; when the map answer is
+   within 5 km of a listed port in the same country, that port is used. Any
    other port borrows the places of listed ports in the same country within
    about an hour in a straight line; some may be across water, so check that you can
    reach each one. Enter when the ship arrives and leaves; the app allows

@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.3";
+  const APP_VERSION = "0.8.4";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -21,6 +21,11 @@
     fb: Object.assign({ task: "", ease: "", liked: "", problems: "", ideas: "", device: "", includeTrip: true }, saved.fb || {})
   };
   ["rules","vehicle","lodging","dining","home","cruise","aiKeys","aiModels"].forEach(k => st.profile[k] = Object.assign(RT.defaultProfile()[k], (saved.profile || {})[k] || {}));
+  // A port saved as "not on the list" before the list knew its spelling (v0.8.2 and
+  // earlier: "Georgetown, Cayman Islands") opens as the listed port.
+  (c => { const pl = c.place; if (c.portId || !pl || !pl.q || pl.listed) return;
+    const m = RT.matchPort(pl.q, RT_PORTS) || (!pl.missing && RT.nearListedPort(pl, RT_PORTS));
+    if (m) { c.portId = m.id; c.place = pl.missing ? null : { q: pl.q, listed: m.id }; } })(st.profile.cruise);
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ profile: st.profile, trip: st.trip, routes: st.routes, startDate: st.startDate, nights: st.nights, fb: st.fb })); } catch (e) { /* storage blocked: keep working in memory */ } };
   function nextFriday() { const d = new Date(); d.setDate(d.getDate() + ((5 - d.getDay() + 7) % 7 || 7) + 28); return d.toISOString().slice(0, 10); }
 
@@ -238,9 +243,10 @@
     const q = (c.typed || "").trim();
     if (!q) { toast("Type a port or town first"); return; }
     if (cruiseLooking === q) return;
-    if (!c.portId && c.place && c.place.q === q && !c.place.failed) return; // already looked up: Nominatim is asked once per text
+    // The list is checked first (it needs no network), so a text looked up before the list knew its spelling still finds the port.
     const listed = RT.matchPort(q, RT_PORTS);
     if (listed) { c.portId = listed.id; c.place = null; toast(`${listed.name} is on the port list`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
+    if (c.place && c.place.q === q && (c.place.listed ? c.place.listed === c.portId : !c.portId && !c.place.failed)) return; // already looked up: Nominatim is asked once per text
     c.portId = ""; c.place = null; toast(`Looking up ${q}…`);
     let r = null, failed = false;
     cruiseLooking = q;
@@ -248,7 +254,7 @@
     if ((c.typed || "").trim() !== q || c.portId) return; // changed while the map answered: ignore this answer
     // The map found a listed port under another spelling ("Georgetown, Cayman Islands"): use the listed port.
     const near = r && RT.nearListedPort(r, RT_PORTS);
-    if (near) { c.portId = near.id; c.place = null; toast(`${near.name} is on the port list`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
+    if (near) { c.portId = near.id; c.place = { q, listed: near.id }; toast(`Using ${near.name}, the listed port nearby`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
     if (r) { const ab = r.state && RT_STATE_BY_NAME[r.state.toLowerCase()]; c.place = { q, label: [r.label.split(",")[0].trim(), ab ? ab.abbr : (r.state || r.country)].filter(Boolean).join(", "), lat: r.lat, lon: r.lon, abbr: ab ? ab.abbr : "", cc: r.cc || "" }; }
     else { c.place = { q, missing: true, failed }; toast(failed ? `Could not look up ${q} right now. Check the connection and try again.` : `Could not find ${q}. Check the spelling, or pick a port from the list.`); }
     if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist();

@@ -978,8 +978,10 @@
      the port's own names, address, area, or country, or be a word such as "cruise" or
      "port", so "Falmouth, England" does not pick Falmouth, Jamaica and a country alone
      ("Jamaica") picks no port. A full name or aka beats a shortened name; text that
-     fits two ports equally picks neither. A name written as one word or two matches
-     either way ("Georgetown" or "George Town", "Bridge Town" or "Bridgetown"). */
+     fits two ports equally picks neither. A name that ends in "town", "port" or
+     "ville" matches written as one word or two ("Georgetown" or "George Town", "Bridge
+     Town" or "Bridgetown"). Other words are never joined, so "Basse Terre" (Guadeloupe)
+     does not pick Basseterre, St. Kitts. */
   const portKey = s => cityKey(String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, " "));
   const PORT_FILLER = new Set(["cruise", "cruises", "port", "ports", "terminal", "pier", "harbor", "harbour", "dock", "the", "of", "in", "at", "island", "islands", "isle", "city", "usa", "us", "united", "states"]);
   const portKeys = p => {
@@ -987,18 +989,20 @@
     const base = [p.name.split(" (")[0], p.name.split(", ")[0]].map(n => [portKey(n), 500]);
     return [...full, ...base].filter(k => k[0]);
   };
-  // The typed text as typed, and with each pair of neighboring words written as one.
-  const joinedForms = q => { const w = q.split(" "); return [q, ...w.slice(1).map((_, i) => [...w.slice(0, i), w[i] + w[i + 1], ...w.slice(i + 2)].join(" "))]; };
+  // The typed text as typed, and with each "town", "port" or "ville" joined to the word before it.
+  const JOINS = new Set(["town", "port", "ville"]);
+  const joinedForms = q => { const w = q.split(" "); return [q, ...w.slice(1).flatMap((x, i) => JOINS.has(x) ? [[...w.slice(0, i), w[i] + x, ...w.slice(i + 2)].join(" ")] : [])]; };
+  const joinKey = k => k.replace(/ (town|port|ville)\b/g, "$1");
   RT.matchPort = (text, ports) => {
     const q0 = portKey(text); if (!q0) return null;
     const forms = joinedForms(q0);
     let best = null, bestLen = 0, tie = false;
     ports.forEach(p => {
       const words = portKey([p.name, p.country, p.address, p.area, ...(p.aka || [])].join(" ")).split(" "), own = new Set(words);
-      words.slice(1).forEach((w, i) => own.add(words[i] + w));
+      words.slice(1).forEach((w, i) => { if (JOINS.has(w)) own.add(words[i] + w); });
       const st = window.RT_STATE_BY_NAME || {};
       String(p.country || "").split(",").forEach(w => { const s = st[w.trim().toLowerCase()]; if (s) own.add(s.abbr.toLowerCase()); });
-      const keys = portKeys(p).flatMap(([k, bonus]) => k.includes(" ") ? [[k, bonus], [k.replace(/ /g, ""), bonus]] : [[k, bonus]]);
+      const keys = portKeys(p).flatMap(([k, bonus]) => joinKey(k) !== k ? [[k, bonus], [joinKey(k), bonus]] : [[k, bonus]]);
       let mine = 0; // this port's best fit over every form and key
       forms.forEach(q => keys.forEach(([k, bonus]) => {
         let len = 0;
