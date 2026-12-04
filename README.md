@@ -228,8 +228,8 @@ works: upload the `app` folder as is.
    within 5 km of a listed port in the same country, that port is used. Any
    other port borrows the places of listed ports in the same country within
    about an hour in a straight line; some may be across water, so check that you can
-   reach each one. Enter when the ship arrives and leaves (each time saves as you set
-   it, and the plans update below); the app allows
+   reach each one. Pick when the ship arrives and leaves with the hour, minutes, and
+   AM or PM dropdowns (each pick saves at once, and the plans update below); the app allows
    15 minutes to get off the ship, extra time for tender boats, and an all-aboard
    buffer you choose (30 to 90 minutes). It fits places that match the same 24
    interests between those times; when too few match, it fills the day with other

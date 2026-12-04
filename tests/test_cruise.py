@@ -179,10 +179,9 @@ def open_cruise(page, port="grand-cayman", line="Carnival"):
     page.click("#tabs [data-tab=cruise]")
     page.select_option("[data-bind='profile.cruise.portId']", port)
     page.select_option("[data-bind='profile.cruise.line']", line)
-    page.fill("[data-bind='profile.cruise.arrive']", "08:00")
-    page.fill("[data-bind='profile.cruise.depart']", "17:00")
-    for k in ("arrive", "depart"):
-        page.locator(f"[data-bind='profile.cruise.{k}']").dispatch_event("change")
+    for k, (h, m, ap) in {"arrive": ("8", "00", "AM"), "depart": ("5", "00", "PM")}.items():
+        for part, v in (("h", h), ("m", m), ("ap", ap)):
+            page.select_option(f"[data-timebind='profile.cruise.{k}'] [data-tpart={part}]", v)
 
 
 def test_the_cruise_tab_shows_three_plans_with_links(page):

@@ -50,8 +50,10 @@ def test_where_to_offers_a_cruise_port_that_swaps_the_questions(page):
     assert page.evaluate("RT.state.profile.destState") == "", "the cruise choice is not stored as a state"
     assert page.locator("#homeQ").count() == 0, "a port day needs no home town"
     assert page.locator("[data-bind=nights]").count() == 0 and page.locator("[data-city]").count() == 0
-    for k in ("portId", "typed", "date", "arrive", "depart", "buffer", "line"):
+    for k in ("portId", "typed", "date", "buffer", "line"):
         assert page.locator(f"#view [data-bind='profile.cruise.{k}']").count() == 1, k
+    for k in ("arrive", "depart"):  # hour, minutes, and AM or PM dropdowns since v0.8.6
+        assert page.locator(f"#view [data-timebind='profile.cruise.{k}'] select").count() == 3, k
     assert page.locator("#view [data-act=interest]").count() == 24
     assert page.locator("#fishPlan").count() == 0
     assert "Show me port plans" in page.text_content(".stepbar")

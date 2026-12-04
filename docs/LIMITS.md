@@ -5,6 +5,7 @@
 | Google Maps app takes at most 9 waypoints per route | Extra stops are dropped | Splits a day into consecutive parts that share an endpoint |
 | A Waze link takes one destination | No multi-stop Waze route | One Waze link per stop, in travel order |
 | The Google Maps phone app does not draw Google My Maps routes | You see pins only | Use the per-day Google Maps links on the road; My Maps is for planning on a computer |
+| Some Android phones show a clock picker with only Clear and Cancel for a time box | The time cannot be set | Every time (ship times, start and check-in times, stop times) is three of the app's own dropdowns: hour, minutes in 5-minute steps, and AM or PM; a saved time off those steps keeps its minutes, and a start, check-in, or ship time saved empty by that picker's Clear button goes back to its default |
 | My Maps imports one layer per file, KML up to 5 MB, and may drop folders or MultiGeometry | Routes can fail to import | One KML per day with a single LineString and no folders |
 | Public OSRM demo server is for light use and has no traffic data | Drive times run optimistic | Plan checker warns within 30 minutes of the cap; set your own OSRM server in Settings for heavy use |
 | NWS forecasts reach about 7 days ahead | Far-off dates show no forecast | Shows "Not yet available"; check again 48 hours before you leave |

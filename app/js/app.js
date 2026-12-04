@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.5";
+  const APP_VERSION = "0.8.6";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -26,6 +26,14 @@
   (c => { const pl = c.place; if (c.portId || !pl || !pl.q || pl.listed) return;
     const m = RT.matchPort(pl.q, RT_PORTS) || (!pl.missing && RT.nearListedPort(pl, RT_PORTS));
     if (m) { c.portId = m.id; c.place = pl.missing ? null : { q: pl.q, listed: m.id }; } })(st.profile.cruise);
+  /* A required time saved empty or out of range goes back to its default (the pace's own time
+     for the start and check-in times). On v0.8.5 the phone's clock picker offered only Clear,
+     which saved an empty Usual start time or Preferred check-in time. */
+  const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)/;
+  const fixTimes = p => { const d = RT.defaultProfile(), pace = RT.PACE[(p.rules || {}).pace] || {};
+    [["rules", "startTime"], ["rules", "checkinTarget"], ["cruise", "arrive"], ["cruise", "depart"]].forEach(([g, k]) => {
+      const o = p[g] = p[g] || {}; if (!TIME_RE.test(String(o[k] || ""))) o[k] = (g === "rules" && pace[k]) || d[g][k]; }); };
+  fixTimes(st.profile);
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ profile: st.profile, trip: st.trip, routes: st.routes, startDate: st.startDate, nights: st.nights, fb: st.fb })); } catch (e) { /* storage blocked: keep working in memory */ } };
   function nextFriday() { const d = new Date(); d.setDate(d.getDate() + ((5 - d.getDay() + 7) % 7 || 7) + 28); return d.toISOString().slice(0, 10); }
 
@@ -65,6 +73,23 @@
   const download = (name, text, type = "text/plain") => saveFiles([{ name, text, type }]);
   const slug = s => (s || "trip").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const field = (label, inner, cls = "") => `<div class="field ${cls}"><label>${label}</label>${inner}</div>`;
+  /* Times are set with three of the app's own dropdowns (hour, minutes, AM or PM), never the
+     phone's clock picker: on some Android phones that picker has only Clear and Cancel, so no
+     time could be saved. kind is "timebind" (a profile setting) or "timetrip" (a stop on the
+     trip). A time off the 5-minute steps (9:18, or 2:13 p.m. worked out by the planner) keeps
+     its own minutes. optional adds a blank hour that clears the time. */
+  const timeSel = (label, kind, path, value, { optional = false, live = false } = {}) => {
+    const m = TIME_RE.exec(value || ""), h24 = m ? +m[1] : null, mi = m ? +m[2] : 0;
+    const h = h24 == null ? "" : String(h24 % 12 || 12), ap = h24 != null && h24 >= 12 ? "PM" : "AM";
+    const mins = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]; if (!mins.includes(mi)) mins.push(mi); mins.sort((a, b) => a - b);
+    const opt = (v, t, on) => `<option value="${v}"${on ? " selected" : ""}>${t}</option>`;
+    const hours = (optional || h24 == null ? opt("", "--", h === "") : "") + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(x => opt(x, x, String(x) === h)).join("");
+    const mm = mins.map(x => { const t = String(x).padStart(2, "0"); return opt(t, t, x === mi); }).join("");
+    return field(label, `<span class="tsel" role="group" aria-label="${esc(label)}" data-${kind}="${esc(path)}"${live ? ' data-live="1"' : ""}>`
+      + `<select data-tpart="h" aria-label="${esc(label)}, hour">${hours}</select>`
+      + `<select data-tpart="m" aria-label="${esc(label)}, minutes">${mm}</select>`
+      + `<select data-tpart="ap" aria-label="${esc(label)}, AM or PM">${opt("AM", "AM", ap === "AM")}${opt("PM", "PM", ap === "PM")}</select></span>`, "tfield");
+  };
   const num = (path, v, attrs = "") => `<input type="number" data-bind="${path}" value="${esc(v)}" ${attrs}>`;
   const getPath = p => p.split(".").reduce((o, k) => o?.[k], st);
   const setPath = (p, v) => { const ks = p.split("."); const last = ks.pop(); const o = ks.reduce((x, k) => x[k], st); o[last] = v; };
@@ -223,8 +248,8 @@
     return `<div class="row">${field("Port", `<select data-bind="profile.cruise.portId" data-rescore="1"><option value="">Not listed: type it on the right</option>${ports}</select>`)}
         ${field("Port not listed? Type the port or town", `<div class="row"><input type="text" data-bind="profile.cruise.typed" value="${esc(c.typed)}" placeholder="e.g. Saguenay" autocomplete="off" enterkeyhint="go"><button class="btn" data-act="cruiseFind">Find</button></div>`)}</div>
         <div class="row">${field("Port date", `<input type="date" data-bind="profile.cruise.date" data-live="1" value="${esc(cruiseDate())}">`)}
-        ${field("Ship arrives", `<input type="time" data-bind="profile.cruise.arrive" data-live="1" value="${esc(c.arrive)}">`)}
-        ${field("Ship leaves", `<input type="time" data-bind="profile.cruise.depart" data-live="1" value="${esc(c.depart)}">`)}
+        ${timeSel("Ship arrives", "timebind", "profile.cruise.arrive", c.arrive, { live: true })}
+        ${timeSel("Ship leaves", "timebind", "profile.cruise.depart", c.depart, { live: true })}
         ${field("All aboard before departure", `<select data-bind="profile.cruise.buffer" data-live="1">${buf}</select>`)}
         ${field("Cruise line", `<select data-bind="profile.cruise.line" data-live="1">${lines}</select>`)}</div>
         <p class="small muted">Use the times on your ship's daily schedule. Most ships want everyone aboard 30 to 60 minutes before they leave.</p>`;
@@ -298,7 +323,7 @@
       <label class="row"><input type="checkbox" data-bind="profile.flyOk" ${p.flyOk ? "checked" : ""}> Include fly-and-drive trips (Alaska, Hawaii)</label>
       <h3>Driving</h3>
       <div class="row">${field("Most driving hours per day", num("profile.rules.maxDriveHours", p.rules.maxDriveHours, 'min="1" max="14" step="0.5"'))}
-      ${field("Usual start time", `<input type="time" data-bind="profile.rules.startTime" value="${esc(p.rules.startTime)}">`)}
+      ${timeSel("Usual start time", "timebind", "profile.rules.startTime", p.rules.startTime)}
       ${field("Stops per day", num("profile.rules.stopsPerDay", p.rules.stopsPerDay, 'min="1" max="8"'))}</div>
       <div class="row">${field("Vehicle fuel economy (MPG)", num("profile.vehicle.mpg", p.vehicle.mpg, 'min="5" max="80"'))}
       ${field("Fuel price ($ per gallon)", num("profile.vehicle.fuelPrice", p.vehicle.fuelPrice, 'min="1" step="0.05"'))}
@@ -308,7 +333,7 @@
       <div class="row">${field("Hotel brand", `<select data-bind="profile.lodging.brand">${RT.BRANDS.map(b => `<option ${b === p.lodging.brand ? "selected" : ""}>${b}</option>`).join("")}</select>`)}
       ${field("Nightly rate, low ($)", num("profile.lodging.nightlyLow", p.lodging.nightlyLow, 'min="0"'))}
       ${field("Nightly rate, high ($)", num("profile.lodging.nightlyHigh", p.lodging.nightlyHigh, 'min="0"'))}</div>
-      <div class="row">${field("Preferred check-in time", `<input type="time" data-bind="profile.rules.checkinTarget" value="${esc(p.rules.checkinTarget)}">`)}
+      <div class="row">${timeSel("Preferred check-in time", "timebind", "profile.rules.checkinTarget", p.rules.checkinTarget)}
       ${field("Check-in tolerance (minutes)", num("profile.rules.checkinWindow", p.rules.checkinWindow, 'min="0"'))}
       ${field("Diet", `<select data-bind="profile.dining.diet">${DIETS.map(d => `<option ${d === p.dining.diet ? "selected" : ""}>${d}</option>`).join("")}</select>`)}</div>
       <div class="row">${field("Upscale dinners per trip", num("profile.dining.upscaleDinners", p.dining.upscaleDinners, 'min="0"'))}
@@ -435,9 +460,9 @@
     const editor = `<div class="edit">
             <input class="wide" type="text" data-tripbind="days.${di}.stops.${si}.name" value="${esc(s.name)}" aria-label="Stop name">
             <input class="wide" type="text" data-tripbind="days.${di}.stops.${si}.address" value="${esc(s.address)}" aria-label="Address">
-            ${field("Arrive", `<input type="time" data-tripbind="days.${di}.stops.${si}.arrive" value="${esc(s.arrive)}">`)}
-            ${field("Depart", `<input type="time" data-tripbind="days.${di}.stops.${si}.depart" value="${esc(s.depart)}">`)}
-            ${field("Timed entry", `<input type="time" data-tripbind="days.${di}.stops.${si}.timed_entry" value="${esc(s.timed_entry)}">`)}
+            ${timeSel("Arrive", "timetrip", `days.${di}.stops.${si}.arrive`, s.arrive, { optional: true })}
+            ${timeSel("Depart", "timetrip", `days.${di}.stops.${si}.depart`, s.depart, { optional: true })}
+            ${timeSel("Timed entry", "timetrip", `days.${di}.stops.${si}.timed_entry`, s.timed_entry, { optional: true })}
             ${field("Booking link", `<input type="url" data-tripbind="days.${di}.stops.${si}.booking_url" value="${esc(s.booking_url)}">`)}
           </div>
           <div class="row small"><label><input type="checkbox" data-tripbind="days.${di}.stops.${si}.checkin" ${s.checkin ? "checked" : ""}> Hotel check-in</label>
@@ -1049,7 +1074,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
     let dismissed = false; try { dismissed = localStorage.getItem(HINT) === "hide"; } catch (e) { }
     const show = !d.installed && !dismissed && d.hosted && (d.ios || d.android || installEvt);
     box.hidden = !show;
-    // One short prompt (John, 2026-11-01); the full steps stay in Settings > Use on a tablet or phone.
+    // One short prompt (a tester's request, 2026-11-01); the full steps stay in Settings > Use on a tablet or phone.
     const how = d.ios ? "In Safari, tap Share, then <b>Add to Home Screen</b>." : "Tap <b>Install app</b>, or use Chrome's three dots menu.";
     box.innerHTML = show ? `<div class="install-line"><strong>Use it like an app.</strong> ${how}</div>${installEvt ? '<button class="btn small" data-act="install">Install app</button>' : ""}<button class="btn ghost small" data-act="hideInstall" aria-label="Hide install tips">Not now</button>` : "";
   }
@@ -1075,18 +1100,28 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
      change and refresh only the plan below them. The fields are never rebuilt while the
      traveler sets them: on an Android phone, rebuilding a time box while its picker was
      open put the old time back. */
-  const liveCruise = el => { if (!el.value && (el.type === "time" || el.type === "date")) return; if (String(getPath(el.dataset.bind) ?? "") === el.value) return;
+  const liveCruise = el => { if (!el.value && el.type === "date") return; if (String(getPath(el.dataset.bind) ?? "") === el.value) return;
     setPath(el.dataset.bind, el.value); st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); persist(); };
   const fbInput = e => { const el = e.target; if (el.dataset && el.dataset.fb) { st.fb[el.dataset.fb] = el.type === "checkbox" ? el.checked : el.value; persist(); }
     if (el.dataset && el.dataset.uq && st.uq) st.uq.a[el.dataset.uq] = el.value;
     if (el.dataset && el.dataset.live) liveCruise(el); };
   view.addEventListener("input", fbInput);
   // A date or time box left empty shows the value the plan still uses.
-  view.addEventListener("focusout", e => { const el = e.target; if (!el.dataset || !el.dataset.live || el.value || !/^(date|time)$/.test(el.type)) return;
-    el.value = el.type === "date" ? cruiseDate() : String(getPath(el.dataset.bind) || ""); });
+  view.addEventListener("focusout", e => { const el = e.target; if (!el.dataset || !el.dataset.live || el.value || el.type !== "date") return; el.value = cruiseDate(); });
+  // One of the three time dropdowns was picked: save the whole time at once, without rebuilding the page.
+  const timeOf = g => { const v = k => g.querySelector(`[data-tpart=${k}]`).value, h = v("h"); if (h === "") return "";
+    return `${String(+h % 12 + (v("ap") === "PM" ? 12 : 0)).padStart(2, "0")}:${v("m")}`; };
+  function timePicked(sel) {
+    const g = sel.closest(".tsel"); if (!g) return; const v = timeOf(g);
+    if (g.dataset.timetrip) { const ks = g.dataset.timetrip.split("."), last = ks.pop(), o = ks.reduce((x, k) => x && x[k], st.trip); if (!o || (o[last] || "") === v) return;
+      o[last] = v; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; persist(); return; }
+    const path = g.dataset.timebind; if (!path || !v || String(getPath(path) ?? "") === v) return; // a profile time is never blank
+    setPath(path, v); if (g.dataset.live) { st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); } persist();
+  }
   view.addEventListener("change", e => {
     fbInput(e);
     const el = e.target;
+    if (el.dataset.tpart) { timePicked(el); return; }
     if (el.dataset.recday != null && st.rec) st.rec.picked.set(el.dataset.recday, +el.value);
     if (el.dataset.where) { const cruise = el.value === "@cruise"; st.profile.cruise.on = cruise; if (!cruise) st.profile.destState = el.value; st.recs = [];
       if (!cruise && st.tab === "destinations" && cityNow()) { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } else render(); }
@@ -1117,7 +1152,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
       else if (j.trip && j.trip.days) { st.trip = j.trip; if (j.rules) Object.assign(st.profile.rules, j.rules); st.routes = {}; toast("Trip loaded"); }
       else if (j.trip && Array.isArray(j.days)) { st.trip = fromCommandLine(j); st.routes = {}; toast("Trip loaded"); }
       else throw new Error("not a trip file");
-      st.uq = null; runCheck(); setTab("trip"); } catch (e) { toast("Could not read that file: " + e.message); } };
+      fixTimes(st.profile); st.uq = null; runCheck(); setTab("trip"); } catch (e) { toast("Could not read that file: " + e.message); } };
     rd.readAsText(f);
   }
 

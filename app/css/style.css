@@ -61,6 +61,7 @@ h1 { font-size: 1.7rem; margin: 4px 0 12px; } h2 { font-size: 1.3rem; margin: 18
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; min-width: 160px; flex: 1; }
 .field label { font-size: .9rem; color: var(--muted); }
+.field.tfield { min-width: 220px; } .tsel { display: flex; gap: 6px; } .tsel select { flex: 1 1 0; min-width: 0; padding: 9px 6px; }
 input[type=text], input[type=number], input[type=date], input[type=time], input[type=email], input[type=password], input[type=url], select, textarea {
   border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 9px 10px; min-height: 42px; width: 100%; }
 textarea { resize: vertical; line-height: 1.4; }
@@ -171,7 +172,7 @@ th, td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); v
 .tablewrap { overflow-x: auto; }
 .stop { display: grid; grid-template-columns: 34px 1fr; gap: 8px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
 .stop .num { font-weight: 700; color: var(--accent); font-family: var(--display); font-size: 1.1rem; }
-.stop .edit { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.stop .edit { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); } .stop .edit .field { min-width: 0; }
 .stop .edit .wide { grid-column: 1 / -1; }
 .states { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
 .state { border: 1px solid var(--line); border-radius: 8px; padding: 8px; cursor: pointer; background: var(--panel); text-align: left; min-height: 44px; }

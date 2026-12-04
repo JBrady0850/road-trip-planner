@@ -1,6 +1,6 @@
 """A cruise port typed as the home town gets a way to plan that port day.
 
-John typed "Georgetown, Cayman Islands" in "Where are you starting from?" and got "No
+A tester typed "Georgetown, Cayman Islands" in "Where are you starting from?" and got "No
 match". Home is a town in the United States (the search asks for US places only), so a
 listed cruise port outside the US now gets a line that says so and a button that opens
 Cruise Day with that port."""
