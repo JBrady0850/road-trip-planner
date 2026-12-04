@@ -978,7 +978,8 @@
      the port's own names, address, area, or country, or be a word such as "cruise" or
      "port", so "Falmouth, England" does not pick Falmouth, Jamaica and a country alone
      ("Jamaica") picks no port. A full name or aka beats a shortened name; text that
-     fits two ports equally picks neither. */
+     fits two ports equally picks neither. A name written as one word or two matches
+     either way ("Georgetown" or "George Town", "Bridge Town" or "Bridgetown"). */
   const portKey = s => cityKey(String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, " "));
   const PORT_FILLER = new Set(["cruise", "cruises", "port", "ports", "terminal", "pier", "harbor", "harbour", "dock", "the", "of", "in", "at", "island", "islands", "isle", "city", "usa", "us", "united", "states"]);
   const portKeys = p => {
@@ -986,25 +987,39 @@
     const base = [p.name.split(" (")[0], p.name.split(", ")[0]].map(n => [portKey(n), 500]);
     return [...full, ...base].filter(k => k[0]);
   };
+  // The typed text as typed, and with each pair of neighboring words written as one.
+  const joinedForms = q => { const w = q.split(" "); return [q, ...w.slice(1).map((_, i) => [...w.slice(0, i), w[i] + w[i + 1], ...w.slice(i + 2)].join(" "))]; };
   RT.matchPort = (text, ports) => {
-    const q = portKey(text); if (!q) return null;
+    const q0 = portKey(text); if (!q0) return null;
+    const forms = joinedForms(q0);
     let best = null, bestLen = 0, tie = false;
     ports.forEach(p => {
-      const own = new Set(portKey([p.name, p.country, p.address, p.area, ...(p.aka || [])].join(" ")).split(" "));
+      const words = portKey([p.name, p.country, p.address, p.area, ...(p.aka || [])].join(" ")).split(" "), own = new Set(words);
+      words.slice(1).forEach((w, i) => own.add(words[i] + w));
       const st = window.RT_STATE_BY_NAME || {};
       String(p.country || "").split(",").forEach(w => { const s = st[w.trim().toLowerCase()]; if (s) own.add(s.abbr.toLowerCase()); });
-      portKeys(p).forEach(([k, bonus]) => {
+      const keys = portKeys(p).flatMap(([k, bonus]) => k.includes(" ") ? [[k, bonus], [k.replace(/ /g, ""), bonus]] : [[k, bonus]]);
+      let mine = 0; // this port's best fit over every form and key
+      forms.forEach(q => keys.forEach(([k, bonus]) => {
         let len = 0;
         if (k === q) len = k.length + bonus;
         else if (k.length >= 2 && ` ${q} `.includes(` ${k} `)) {
           const rest = ` ${q} `.replace(` ${k} `, " ").trim().split(" ").filter(Boolean);
           if (rest.every(w => own.has(w) || PORT_FILLER.has(w))) len = k.length + bonus / 10;
         }
-        if (!len) return;
-        if (len > bestLen) { best = p; bestLen = len; tie = false; } else if (len === bestLen && best !== p) tie = true;
-      });
+        mine = Math.max(mine, len);
+      }));
+      if (!mine) return;
+      if (mine > bestLen) { best = p; bestLen = mine; tie = false; } else if (mine === bestLen) tie = true;
     });
     return tie ? null : best;
+  };
+  // A listed port the map answer lands on (within 5 km, same country), so a spelling
+  // the list does not know still picks the listed port and its hand-picked places.
+  RT.nearListedPort = (place, ports, km = 5) => {
+    const at = [+place.lat, +place.lon], cc = String(place.cc || "").toLowerCase(); if (!Number.isFinite(at[0]) || !Number.isFinite(at[1])) return null;
+    const near = ports.map(p => [haversineMi(at, [p.lat, p.lon]) * 1.609, p]).sort((a, b) => a[0] - b[0])[0];
+    return near && near[0] <= km && (!cc || ccRoot(near[1].cc) === ccRoot(cc)) ? near[1] : null;
   };
   /* A port that is not listed, from a map lookup. Places come from listed ports in the
      same country and, in the US, from the road-trip catalog, within about an hour's

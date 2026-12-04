@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.2";
+  const APP_VERSION = "0.8.3";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -162,7 +162,8 @@
   // The Cruise Day tab: a port, the ship's arrival and departure, and the same
   // interests as a road trip. Places are fitted between "off the ship" and "all
   // aboard" three ways (RT.portDay). Typed text that names a listed port picks it
-  // (RT.matchPort). Any other port is looked up once and gets the listed-port and
+  // (RT.matchPort), written as one word or two. A map answer within 5 km of a listed
+  // port uses that port (RT.nearListedPort). Any other port is looked up once and gets the listed-port and
   // catalog places within reach (RT.typedPort); the answer is dropped if the typed text
   // changed meanwhile (lesson L-029).
   const cruiseTypedPort = () => {
@@ -245,6 +246,9 @@
     cruiseLooking = q;
     try { r = (await RT.services.geocode(q, true))[0]; } catch (e) { failed = true; } finally { cruiseLooking = null; }
     if ((c.typed || "").trim() !== q || c.portId) return; // changed while the map answered: ignore this answer
+    // The map found a listed port under another spelling ("Georgetown, Cayman Islands"): use the listed port.
+    const near = r && RT.nearListedPort(r, RT_PORTS);
+    if (near) { c.portId = near.id; c.place = null; toast(`${near.name} is on the port list`); if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist(); return; }
     if (r) { const ab = r.state && RT_STATE_BY_NAME[r.state.toLowerCase()]; c.place = { q, label: [r.label.split(",")[0].trim(), ab ? ab.abbr : (r.state || r.country)].filter(Boolean).join(", "), lat: r.lat, lon: r.lon, abbr: ab ? ab.abbr : "", cc: r.cc || "" }; }
     else { c.place = { q, missing: true, failed }; toast(failed ? `Could not look up ${q} right now. Check the connection and try again.` : `Could not find ${q}. Check the spelling, or pick a port from the list.`); }
     if (["cruise", "interview", "destinations"].includes(st.tab)) render(); else persist();
