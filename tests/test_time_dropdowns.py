@@ -74,7 +74,7 @@ def test_no_time_box_opens_the_phone_clock_picker(page):
     assert page.locator("#view [data-timebind]").count() == 2
     assert page.locator("#view input[type=time]").count() == 0
     open_stop(page)
-    assert page.locator("#view [data-timetrip]").count() == 3
+    assert page.locator("#view [data-timetrip]").count() == 6  # arrive, depart, timed entry, opens, closes, last entry
     assert page.locator("#view input[type=time]").count() == 0
 
 

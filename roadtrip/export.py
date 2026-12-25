@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from .links import day_links, waze_link
+from .links import day_links, waze_link, waze_via
 from .routing import DayRoute
 from .trip import Trip
 
@@ -40,6 +40,7 @@ def links_md(trip: Trip) -> str:
     out += ["", "## Waze (one link per stop; tap the next link at each arrival)", ""]
     for n, day, s in trip.all_stops():
         url, search = waze_link(s)
+        out += [f"{n}. {day.label} Go this way first, {v.name}: {waze_via(v)}" for v in s.via]
         out.append(f"{n}. {day.label} {s.name}{' (search: confirm the result)' if search else ''}: {url}")
     return "\n".join(out) + "\n"
 
@@ -54,6 +55,7 @@ def links_html(trip: Trip) -> str:
     waze = []
     for n, day, s in trip.all_stops():
         url, search = waze_link(s)
+        waze += [f'<li><a href="{html.escape(waze_via(v))}">{n}. {html.escape(day.label + " Go this way first: " + v.name)}</a></li>' for v in s.via]
         waze.append(f'<li><a href="{html.escape(url)}">{n}. {html.escape(day.label + " " + s.name)}</a>{" (search)" if search else ""}</li>')
     map_line = f'<p><a href="{html.escape(trip.map_url)}">Open the trip map</a></p>' if trip.map_url else ""
     return (f'<html><body style="font-family:Arial,sans-serif;max-width:640px;margin:auto">'

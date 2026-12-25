@@ -115,8 +115,20 @@ def main():
             page.select_option("[data-bind='profile.cruise.portId']", "grand-cayman")
             page.select_option("[data-bind='profile.cruise.line']", "Carnival")
             page.dispatch_event("[data-bind='profile.cruise.line']", "change")
-            page.evaluate("window.scrollTo(0, document.querySelector('#cruiseOut').getBoundingClientRect().top + window.scrollY - 90)")
+            page.evaluate("window.scrollTo(0, document.querySelector('#cruiseOut').getBoundingClientRect().top + window.scrollY - document.querySelector('header').offsetHeight - 14)")
             shot("12-cruise")
+            # Cruise Cost: a fare becomes a trip total
+            page.click("#tabs [data-tab=cruisecost]")
+            page.select_option("[data-cost=line]", "Carnival")
+            page.select_option("[data-cost=startPort]", "miami")
+            page.fill("[data-cost=fare]", "1600")
+            page.fill("[data-cost='limits.long']", "3000")
+            for x in ("cozumel", "grand-cayman"):
+                page.select_option("[data-portadd=ports]", x)
+            page.fill("[data-cost=miles]", "860")
+            assert "not final" not in page.inner_text("#costOut")
+            page.evaluate("window.scrollTo(0, document.querySelector('#costOut').getBoundingClientRect().top + window.scrollY - document.querySelector('header').offsetHeight - 14)")
+            shot("14-cruise-cost")
             # A cruise port chosen in Where to on the first Plan step
             page.click("#tabs [data-tab=interview]")
             page.select_option("#cityList-state", "@cruise")

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import requests
 
+from .links import Detour, route_points
 from .trip import Day
 
 DEFAULT_OSRM = "https://router.project-osrm.org"
@@ -44,7 +45,8 @@ def route_day(day: Day, base_url: str | None = None, cache_dir: Path | None = No
     missing = [s.name for s in day.stops if not s.has_coords]
     if missing:
         raise ValueError(f"{day.date}: routing needs lat/lon for: {', '.join(missing)}")
-    coords = ";".join(f"{s.lon},{s.lat}" for s in day.stops)
+    way = route_points(day.stops)
+    coords = ";".join(f"{s.lon},{s.lat}" for s in way)
     cache = None
     if cache_dir:
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -52,7 +54,7 @@ def route_day(day: Day, base_url: str | None = None, cache_dir: Path | None = No
         cache = cache_dir / f"route-{day.date.isoformat()}-{digest}.json"
         if cache.exists():
             data = json.loads(cache.read_text())
-            return _parse(data)
+            return _parse(data, way)
     base = base_url or os.environ.get("ROADTRIP_OSRM_URL", DEFAULT_OSRM)
     url = f"{base.rstrip('/')}/route/v1/driving/{coords}?overview=full&geometries=geojson"
     r = requests.get(url, timeout=timeout, headers={"User-Agent": "road-trip-planner-agent"})
@@ -62,10 +64,16 @@ def route_day(day: Day, base_url: str | None = None, cache_dir: Path | None = No
         raise RuntimeError(f"OSRM error for {day.date}: {data.get('code')} {data.get('message', '')}")
     if cache:
         cache.write_text(json.dumps(data))
-    return _parse(data)
+    return _parse(data, way)
 
 
-def _parse(data: dict) -> DayRoute:
+def _parse(data: dict, way: list) -> DayRoute:
+    """One leg for each stop after the first: the drive past its detour points is one leg."""
     route = data["routes"][0]
-    legs = [Leg(seconds=l["duration"], meters=l["distance"]) for l in route["legs"]]
+    legs, seconds, meters = [], 0.0, 0.0
+    for l, end in zip(route["legs"], way[1:]):
+        seconds, meters = seconds + l["duration"], meters + l["distance"]
+        if not isinstance(end, Detour):
+            legs.append(Leg(seconds=seconds, meters=meters))
+            seconds = meters = 0.0
     return DayRoute(legs=legs, geometry=route["geometry"]["coordinates"])

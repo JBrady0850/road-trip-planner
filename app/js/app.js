@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.7";
+  const APP_VERSION = "0.9.0";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -20,7 +20,10 @@
     tab: saved.trip ? "trip" : "interview", startDate: saved.startDate || nextFriday(), nights: saved.nights || 4, month: null, busy: "", details: false, open: new Set(), tripHint: false,
     fb: Object.assign({ task: "", ease: "", liked: "", problems: "", ideas: "", device: "", includeTrip: true }, saved.fb || {})
   };
-  ["rules","vehicle","lodging","dining","home","cruise","aiKeys","aiModels"].forEach(k => st.profile[k] = Object.assign(RT.defaultProfile()[k], (saved.profile || {})[k] || {}));
+  // Settings a saved profile or an older backup does not have yet get their defaults.
+  const fillGroups = p => ["rules","vehicle","lodging","dining","home","cruise","cruiseCost","aiKeys","aiModels"].forEach(k => p[k] = Object.assign(RT.defaultProfile()[k], p[k] || {}));
+  fillGroups(st.profile);
+  RT.tidyCruiseCost(st.profile, RT_CRUISE_COSTS, RT_PORTS);
   // A port saved as "not on the list" before the list knew its spelling (v0.8.2 and
   // earlier: "Georgetown, Cayman Islands") opens as the listed port.
   (c => { const pl = c.place; if (c.portId || !pl || !pl.q || pl.listed) return;
@@ -32,7 +35,8 @@
   const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)/;
   const fixTimes = p => { const d = RT.defaultProfile(), pace = RT.PACE[(p.rules || {}).pace] || {};
     [["rules", "startTime"], ["rules", "checkinTarget"], ["cruise", "arrive"], ["cruise", "depart"]].forEach(([g, k]) => {
-      const o = p[g] = p[g] || {}; if (!TIME_RE.test(String(o[k] || ""))) o[k] = (g === "rules" && pace[k]) || d[g][k]; }); };
+      const o = p[g] = p[g] || {}; if (!TIME_RE.test(String(o[k] || ""))) o[k] = (g === "rules" && pace[k]) || d[g][k]; });
+    p.rules.cushionPct = RT.cushion(p.rules); p.vehicle.rangeMiles = RT.rangeMiles(p); };
   fixTimes(st.profile);
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ profile: st.profile, trip: st.trip, routes: st.routes, startDate: st.startDate, nights: st.nights, fb: st.fb })); } catch (e) { /* storage blocked: keep working in memory */ } };
   function nextFriday() { const d = new Date(); d.setDate(d.getDate() + ((5 - d.getDay() + 7) % 7 || 7) + 28); return d.toISOString().slice(0, 10); }
@@ -47,6 +51,8 @@
   const aiTag = by => `<span class="tag ai" title="${esc(by ? `Written by ${by}. UNVERIFIED.` : "Written by AI. UNVERIFIED.")}">AI</span>`;
   const aiWho = t => [...new Set([t.aiBy, ...t.days.flatMap(d => d.stops.map(s => s.ai && s.aiBy))].filter(Boolean))];
   const legText = sec => { const m = Math.round(sec / 60); return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; };
+  // A routed drive, with the traveler's cushion beside it when one is set.
+  const driveText = sec => RT.cushion(st.profile.rules) ? `${legText(sec)}, ${legText(RT.withCushion(sec, st.profile.rules))} with your cushion` : legText(sec);
   // Saving files works the same way everywhere: the desktop window opens a Save dialog,
   // iPad and iPhone open the share sheet (Save to Files), and every other browser downloads.
   const appleTouch = () => /iPad|iPhone|iPod/.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -111,9 +117,10 @@
   $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b) setTab(b.dataset.tab); });
 
   function render() {
-    const fn = { interview: vInterview, destinations: vDestinations, trip: vTrip, navigate: vNavigate, weather: vWeather, budget: vBudget, tracker: vTracker, cruise: vCruise, settings: vSettings, feedback: vFeedback }[st.tab];
+    const fn = { interview: vInterview, destinations: vDestinations, trip: vTrip, navigate: vNavigate, weather: vWeather, budget: vBudget, tracker: vTracker, cruise: vCruise, cruisecost: vCruiseCost, settings: vSettings, feedback: vFeedback }[st.tab];
     view.innerHTML = fn() + stepBar(st.tab);
     persist();
+    if (st.tab === "cruisecost") costRoute();
   }
 
   // ---------- artwork ----------
@@ -272,6 +279,213 @@
         <h2>What do you enjoy?</h2>${interestChips(p, false)}</div>
       <div id="cruiseOut" aria-live="polite">${cruiseOut()}</div>`;
   }
+  // ---------- cruise cost ----------
+  // The Cruise Cost tab: a fare becomes a trip total (RT.cruiseTotal), with a shortlist of
+  // sailings kept on this device. The fields save as they are typed and are never rebuilt;
+  // only the total, the drive line, and the shortlist under them are drawn again.
+  const money2 = n => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const longDate = iso => iso ? `${MONTHS[+iso.slice(5, 7) - 1]} ${+iso.slice(8)}, ${iso.slice(0, 4)}` : "";
+  const portName = id => (RT_PORTS.find(p => p.id === id) || {}).name || "";
+  const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const costNights = () => { const n = RT.typedNum(st.profile.cruiseCost.nights); return Number.isInteger(n) && n >= 1 && n <= 180 ? n : null; };
+  const costEnd = () => { const c = st.profile.cruiseCost; return c.endPort || c.startPort; };
+  // Routed miles count only for the home and the ports they were asked for (lesson L-029).
+  const costRouteKey = () => { const c = st.profile.cruiseCost, h = st.profile.home; return c.startPort && h.lat != null && h.lat !== "" ? [(+h.lat).toFixed(4), (+h.lon).toFixed(4), c.startPort, costEnd()].join("|") : ""; };
+  const costMiles = () => {
+    const c = st.profile.cruiseCost, k = costRouteKey(), r = k && c.route && c.route.key === k ? c.route : {}, out = RT.typedNum(c.miles), back = costEnd() === c.startPort ? out : RT.typedNum(c.milesBack);
+    return { milesOut: out ?? r.out ?? null, milesBack: back ?? r.back ?? null };
+  };
+  // What the traveler set for the whole trip: people, fuel economy, and fuel price.
+  const costPeople = () => { const p = st.profile, d = RT.defaultProfile().vehicle; return { party: Math.max(1, Math.round(+p.party) || 1), mpg: +p.vehicle.mpg > 0 ? +p.vehicle.mpg : d.mpg, gas: +p.vehicle.fuelPrice > 0 ? +p.vehicle.fuelPrice : d.fuelPrice }; };
+  const portTags = ports => {
+    const c = st.profile.cruiseCost, bad = RT.cruiseAvoided(c.avoid, ports), fresh = ports.filter(p => !c.visitedPorts.includes(p)).length;
+    return bad.map(p => `<span class="tag avoid">On your avoid list: ${esc(portName(p))}</span>`).join(" ") + (fresh ? ` <span class="tag new">${plural(fresh, "new port")}</span>` : "");
+  };
+  // One line for the way to the port, by name, and the cost of the other way.
+  const WAYS = { park: "Drive your own vehicle and park", rental: "Two one-way rental cars" };
+  function wayNote(w, o) {
+    const p = RT.has(RT_CRUISE_COSTS.ports, o.startPort) ? RT_CRUISE_COSTS.ports[o.startPort] : null, own = RT.typedNum(o.parkPerDay) != null, L = [];
+    if (w.other != null) L.push(`${w.method === "park" ? WAYS.rental : WAYS.park} would cost ${money2(w.other)}.`);
+    else L.push(o.startPort !== o.endPort ? "The ports differ, so your own vehicle cannot wait at the pier." : "This port has no parking price here. Type one to compare with driving your own vehicle.");
+    L.push(`Drive: ${Math.round(o.milesOut).toLocaleString()} miles there, ${Math.round(o.milesBack).toLocaleString()} miles back.`);
+    if (w.rate != null) {
+      L.push(`Parking: ${w.days} days at ${money2(w.rate)} a day${own ? " (your price)" : p.flatFee ? ` and a ${money2(p.flatFee)} fee` : ""}.`);
+      if (!own) { if ((p.estimateFor || []).includes(o.line)) L.push(`${o.line} sets its own garage price here, so this is an estimate.`); if (p.note) L.push(p.note); L.push(`Read ${longDate(p.read)}: ${p.source}.`); }
+    }
+    return L.join(" ");
+  }
+  function costOut() {
+    const c = st.profile.cruiseCost, C = RT_CRUISE_COSTS, nights = costNights();
+    if (!nights) return `<div class="card"><p>Type the number of nights, from 1 to 180.</p></div>`;
+    const o = { line: c.line, startPort: c.startPort, endPort: costEnd(), nights, fare: RT.typedNum(c.fare) || 0, parkPerDay: c.parkPerDay, gratuity: c.gratuity, hotel: c.hotel, ...costMiles(), ...costPeople() };
+    const r = RT.cruiseTotal(C, o), done = !r.missing.length, g = RT.has(C.gratuity, c.line) ? C.gratuity[c.line] : null, ownG = RT.typedNum(c.gratuity) != null;
+    const row = (label, amount, note = "") => `<li><div class="cost-row"><span>${label}</span><b>${amount}</b></div>${note ? `<p class="small muted">${esc(note)}</p>` : ""}</li>`;
+    const gNote = r.rate == null ? "Pick the cruise line, or type its rate." : `${r.included ? "Included in the fare." : `${money2(r.rate)} a person a day, ${plural(nights, "night")}, ${plural(o.party, "traveler")}.`}${ownG ? " Your rate." : `${r.included ? "" : " Lowest stateroom tier."}${g.confirm ? " Confirm with the line." : ""} Read ${longDate(g.read)}: ${g.source}.`}`;
+    const cap = RT.cruiseFareCap(c.limits, nights), over = RT.cruiseOverLimit(c.limits, nights, o.fare);
+    const notes = [];
+    if (o.fare > 0 && cap > 0) notes.push(over ? `<li class="cost-warn"><b>${money(over)} over your ${money(cap)} fare limit.</b></li>` : `<li>Within your ${money(cap)} fare limit.</li>`);
+    if (c.date && nights >= 7) notes.push(`<li>${plural(RT.leaveDays(c.date, nights), "leave day")} (cruise dates only; add travel days)</li>`);
+    if (o.fare > 0 && !c.taxes) notes.push("<li>Taxes and port fees may be extra: the fare does not include them.</li>");
+    const tags = portTags(c.ports);
+    return `<div class="card cost-card"><h2>${done ? "Trip total" : "Trip total so far, not final"}</h2>
+      <p class="cost-total"><b>${money2(r.total)}</b> <span>${money2(r.perNight)} a night</span></p>
+      ${done ? "" : `<p class="note warnline">Not counted yet: <b>${r.missing.join(", ")}</b>.</p>`}
+      ${tags ? `<p>${tags}</p>` : ""}
+      <ul class="cost-lines">${row("Cruise fare", o.fare > 0 ? money2(o.fare) : "Missing", o.fare > 0 ? "" : "Type the total fare for everyone.")}
+      ${row("Gratuities", r.rate == null ? "Missing" : r.included && !ownG ? "Included" : money2(r.gratuities), gNote)}
+      ${r.ground ? row(`Way to the port: ${WAYS[r.ground.method]}`, money2(r.ground.amount), wayNote(r.ground, o)) : row("Way to the port", "Missing", "Pick the port, then use the routed miles or type your own.")}
+      ${row("Hotel the night before", money2(r.hotel), RT.typedNum(c.hotel) != null ? "Your price." : "A planning price, not a quote. Type the price you find near the port.")}</ul>
+      ${notes.length ? `<ul class="cost-notes">${notes.join("")}</ul>` : ""}
+      <p class="small muted">Planning values, not quotes: a one-way rental car at ${money(C.rental.perDay)} a day with a ${money(C.rental.dropFee)} drop fee each way and ${C.rental.mpg} miles a gallon, tolls of ${money(C.tollsPerWay)} each way, and a ${money(C.hotelNight)} hotel night. Your own vehicle: ${o.mpg} miles a gallon, fuel at ${money2(o.gas)} (<button class="linkish" data-act="costDetails">change on Plan</button>). Confirm every price before you book.</p></div>`;
+  }
+  const portOptions = (cur, first) => { const regions = [...new Set(RT_PORTS.map(x => x.region))].sort((a, b) => (b === "US homeport") - (a === "US homeport"));
+    return `<option value="">${first}</option>` + regions.map(r => `<optgroup label="${esc(r)}">${RT_PORTS.filter(x => x.region === r).sort((a, b) => a.name.localeCompare(b.name)).map(x => `<option value="${esc(x.id)}" ${cur === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</optgroup>`).join(""); };
+  const portChips = g => st.profile.cruiseCost[g].map(id => `<button class="chip" data-act="costPortDel" data-g="${g}" data-k="${esc(id)}" aria-label="Remove ${esc(portName(id))}">${esc(portName(id))} <span aria-hidden="true">&times;</span></button>`).join("");
+  const portPicker = (g, label, note) => `<div class="portpick" data-ports="${g}">${field(label, `<select data-portadd="${g}" aria-label="${esc(label)}">${portOptions("", "Add a port")}</select>`)}<p class="small muted">${note}</p><div class="chips">${portChips(g)}</div></div>`;
+  function costPortsShow(g) { const box = $(`[data-ports=${g}] .chips`); if (box) box.innerHTML = portChips(g); costRefresh(); }
+  function costSite() { const c = st.profile.cruiseCost, g = RT.has(RT_CRUISE_COSTS.gratuity, c.line) ? RT_CRUISE_COSTS.gratuity[c.line] : null;
+    return g ? `<a href="${esc(g.site)}" target="_blank" rel="noopener">Open ${esc(c.line)}'s site</a>` : "Pick the cruise line above to get a link to its site."; }
+  function vCruiseCost() {
+    const c = st.profile.cruiseCost, C = RT_CRUISE_COSTS, now = new Date(), until = `${now.getFullYear() + 3}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    const box = (k, v, attrs = "") => `<input type="number" inputmode="decimal" min="0" step="any" data-cost="${k}" value="${esc(v)}" ${attrs}>`;
+    const lines = `<option value="">Not sure or not listed</option>` + Object.keys(C.gratuity).map(l => `<option value="${esc(l)}" ${c.line === l ? "selected" : ""}>${esc(l)}</option>`).join("");
+    return `<h1>Cruise cost</h1>
+      <div class="card"><p class="muted">Turn a cruise fare into the cost of the whole trip: gratuities, getting to the port, and a hotel the night before.</p>
+        <div class="row">${field("Cruise line", `<select data-cost="line">${lines}</select>`)}
+        ${field("Leaves from", `<select data-cost="startPort">${portOptions(c.startPort, "Pick a port")}</select>`)}
+        ${field("Returns to", `<select data-cost="endPort">${portOptions(c.endPort, "Same port")}</select>`)}</div>
+        <div class="row"><div class="grow" data-costdate>${dateSel("Departure date", c.date, until)}</div>
+        ${field("Nights (1 to 180)", `<input type="number" inputmode="numeric" min="1" max="180" step="1" data-cost="nights" value="${esc(c.nights)}">`)}
+        ${field("Travelers", `<input type="number" inputmode="numeric" min="1" max="9" step="1" data-cost="party" value="${esc(st.profile.party)}">`)}</div>
+        <div class="row">${field("Total fare for everyone ($)", box("fare", c.fare))}
+        <label class="row cost-tax"><input type="checkbox" data-cost="taxes" ${c.taxes ? "checked" : ""}> Fare includes taxes and port fees</label></div>
+        <p class="small muted">Traveling alone? Use the solo fare, not the per-person fare for two sharing.</p>
+        <h2>Getting to the port</h2>
+        <div class="row">${field("Drive miles each way", box("miles", c.miles, 'placeholder="Routed from home"'))}
+        <div class="field" id="costBack" ${costEnd() === c.startPort ? "hidden" : ""}><label>Drive miles back home</label>${box("milesBack", c.milesBack, 'placeholder="Routed to home"')}</div>
+        ${field("Port parking a day ($)", box("parkPerDay", c.parkPerDay, 'placeholder="From the table"'))}</div>
+        <p class="small" id="costRoute" aria-live="polite">${costRouteText()}</p>
+        <div class="row">${field("Gratuity a person a day ($)", box("gratuity", c.gratuity, 'placeholder="From the table"'))}
+        ${field("Hotel the night before ($)", box("hotel", c.hotel, `placeholder="${C.hotelNight} (planning price)"`))}</div>
+        <p class="small muted">An empty box uses the routed miles, the table, or the planning price. Type 0 if you will not pay for it.</p>
+        ${portPicker("ports", "Ports of call", "The ports this cruise visits.")}</div>
+      <div id="costOut" aria-live="polite">${costOut()}</div>
+      <div class="card"><h2>Keep this sailing</h2><p class="muted">Save it to compare sailings, then add a new fare whenever you check the price. The list stays on this device.</p>
+        <div class="row">${field("Name (optional)", `<input type="text" id="costName" maxlength="120" autocomplete="off">`)}<button class="btn" data-act="costSave">Save to my shortlist</button></div></div>
+      <div id="costShort">${costShort()}</div>
+      <div class="card" id="costChecks"><h2>Other fares to ask about</h2><p class="muted">The line decides who gets these fares; you may not qualify. Type a total you find to compare it.</p>
+        <p class="small" id="costSite">${costSite()}</p>
+        ${RT.FARE_CHECKS.map(([k, label, note]) => `<div class="farecheck">${field(`${label} ($)`, `<input type="number" inputmode="decimal" min="0" step="any" data-check="${k}" value="${esc(c.checks[k] || "")}">`)}<button class="btn ghost" data-act="costUseFare" data-k="${k}">Use this fare</button><p class="small muted">${note}</p></div>`).join("")}</div>
+      <div class="card"><h2>My cruise settings</h2>
+        <h3>Fare limits</h3><p class="small muted">A limit is for the fare, not the trip total. 0 means no limit.</p>
+        <div class="row">${field("A short cruise is up to (nights)", box("limits.shortNights", c.limits.shortNights))}
+        ${field("Most for a short cruise ($)", box("limits.short", c.limits.short))}
+        ${field("Most for a longer cruise ($)", box("limits.long", c.limits.long))}</div>
+        <h3>Ports</h3>
+        ${portPicker("avoid", "Ports to avoid", "A cruise that visits one gets a warning. The list starts empty.")}
+        ${portPicker("visitedPorts", "Ports I have visited", "The rest count as new ports.")}</div>`;
+  }
+  let costAsking = "", costFailed = ""; // the route key being asked for, and the last one that failed
+  function costRouteText() {
+    const c = st.profile.cruiseCost, k = costRouteKey(), back = costEnd() !== c.startPort;
+    if (!c.startPort) return "Pick the port to get the drive miles.";
+    if (RT.typedNum(c.miles) != null && (!back || RT.typedNum(c.milesBack) != null)) return "Using the miles you typed.";
+    if (!k) return `To get the drive miles, <button class="linkish" data-act="go" data-t="interview">set your home on Plan</button>, or type the miles.`;
+    if (c.route && c.route.key === k) return `Routed from ${esc(st.profile.home.label || "home")}: ${Math.round(c.route.out).toLocaleString()} miles there${back ? `, ${Math.round(c.route.back).toLocaleString()} miles back` : ""}.`;
+    if (costAsking === k) return "Getting the drive miles&hellip;";
+    return costFailed === k ? `Could not get the drive miles. Type the miles, or <button class="linkish" data-act="costRetry">try again</button>.` : "";
+  }
+  /* Ask the router for the miles, once for each home and pair of ports. The answer is kept
+     only if neither changed meanwhile. Typed miles need no request. */
+  async function costRoute() {
+    const c = st.profile.cruiseCost, k = costRouteKey(), h = st.profile.home, same = costEnd() === c.startPort, show = () => { const el = $("#costRoute"); if (el) el.innerHTML = costRouteText(); };
+    if (!k || (c.route && c.route.key === k) || costAsking === k || costFailed === k || (RT.typedNum(c.miles) != null && (same || RT.typedNum(c.milesBack) != null))) { show(); return; }
+    const at = id => { const p = RT_PORTS.find(x => x.id === id); return [p.lat, p.lon]; }, home = [+h.lat, +h.lon];
+    costAsking = k; show();
+    let route = null;
+    try { const out = (await AIS.routeOverview(home, at(c.startPort))).miles, back = same ? out : (await AIS.routeOverview(at(costEnd()), home)).miles; route = { key: k, out, back }; } catch (e) { /* offline, or no road: the page asks for typed miles */ }
+    if (costAsking === k) costAsking = "";
+    if (costRouteKey() !== k) return; // the home or a port changed meanwhile
+    if (route) { st.profile.cruiseCost.route = route; costFillMiles(); } else costFailed = k;
+    costRefresh();
+  }
+  // A sailing saved before its miles were known gets them once they are.
+  function costFillMiles() {
+    const c = st.profile.cruiseCost, m = costMiles(); if (m.milesOut == null || m.milesBack == null) return;
+    st.profile.cruiseShortlist.forEach(x => { if ((x.milesOut == null || x.milesBack == null) && x.startPort === c.startPort && x.endPort === costEnd()) Object.assign(x, m); });
+  }
+  function costRefresh() {
+    const put = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+    put("#costOut", costOut()); costShortShow(); put("#costRoute", costRouteText()); put("#costSite", costSite());
+    const back = $("#costBack"); if (back) back.hidden = costEnd() === st.profile.cruiseCost.startPort;
+    persist();
+  }
+  // The shortlist is drawn again without losing a fare being typed in it or an open list of readings.
+  function costShortShow() {
+    const box = $("#costShort"); if (!box) return;
+    const all = q => [...box.querySelectorAll(q)], id = e => e.closest(".sailing") ? e.closest(".sailing").dataset.id : "sailed", f = document.activeElement;
+    const typed = all("[data-newfare]").filter(e => e.value).map(e => [e.dataset.newfare, e.value, e.closest(".reading").querySelector("[data-newtaxes]").checked]), open = all("details[open]").map(id), at = f && f.dataset ? f.dataset.newfare : "";
+    box.innerHTML = costShort();
+    typed.forEach(([k, v, tax]) => { const e = all("[data-newfare]").find(x => x.dataset.newfare === k); if (e) { e.value = v; e.closest(".reading").querySelector("[data-newtaxes]").checked = tax; } });
+    all("details").forEach(e => { if (open.includes(id(e))) e.open = true; });
+    const back = at && all("[data-newfare]").find(x => x.dataset.newfare === at); if (back) back.focus();
+  }
+  function costInput(el) {
+    const c = st.profile.cruiseCost, k = el.dataset.cost, v = el.type === "checkbox" ? el.checked : el.value;
+    if (el.dataset.check) { if (v === "") delete c.checks[el.dataset.check]; else c.checks[el.dataset.check] = v; persist(); return; }
+    const old = k === "party" ? st.profile.party : k.startsWith("limits.") ? c.limits[k.slice(7)] : c[k];
+    if (String(old) === String(v)) return;
+    if (k === "party") st.profile.party = Math.min(9, Math.max(1, Math.round(+v) || 1));
+    else if (k.startsWith("limits.")) c.limits[k.slice(7)] = RT.typedNum(v) || 0;
+    else c[k] = v;
+    costRefresh();
+    if (["startPort", "endPort"].includes(k) || (["miles", "milesBack"].includes(k) && v === "")) costRoute();
+  }
+  function costDatePicked(el) {
+    const g = el.closest(".dsel"), m = g.querySelector("[data-dpart=m]"), d = g.querySelector("[data-dpart=d]");
+    if (el === m && !m.value) d.value = "";
+    clampDay(m, d); st.profile.cruiseCost.date = m.value && d.value ? `${m.value}-${d.value}` : ""; costRefresh();
+  }
+
+  // ---- the shortlist ----
+  const sailingName = x => x.name || `${x.line ? x.line + ", " : ""}${plural(x.nights, "night")}${x.startPort ? ` from ${portName(x.startPort)}` : ""}`;
+  const sailingTotal = x => RT.cruiseTotal(RT_CRUISE_COSTS, { ...x, ...costPeople(), fare: x.readings[x.readings.length - 1].fare });
+  function costShort() {
+    const all = st.profile.cruiseShortlist.map(x => ({ x, r: sailingTotal(x) })), today = todayIso(), gone = ({ x }) => x.date && x.date < today;
+    const rank = (a, b) => (a.r.missing.length > 0) - (b.r.missing.length > 0) || a.r.perNight - b.r.perNight;
+    const up = all.filter(s => !gone(s)).sort(rank), past = all.filter(gone).sort((a, b) => b.x.date.localeCompare(a.x.date));
+    if (!all.length) return "";
+    const card = ({ x, r }, best, sailed) => {
+      const last = x.readings[x.readings.length - 1], drop = RT.fareDrop(x.readings), facts = [x.line, x.startPort && (x.endPort && x.endPort !== x.startPort ? `${portName(x.startPort)} to ${portName(x.endPort)}` : portName(x.startPort)), longDate(x.date), plural(x.nights, "night")].filter(Boolean);
+      const fares = [...x.readings].reverse().map(q => `<li>${esc(longDate(q.date) || "No date")}: ${money2(q.fare)} ${q.taxes ? "with" : "without"} taxes and port fees</li>`).join("");
+      return `<div class="sailing" data-id="${esc(x.id)}"><h3>${esc(sailingName(x))}</h3>${best ? `<p><span class="tag best-night">Lowest a night</span></p>` : ""}
+        <p class="small muted">${esc(facts.join(" · "))}</p>
+        <p><b>${money2(r.total)}</b>, ${money2(r.perNight)} a night${r.missing.length ? ` <b class="cost-warn">Not final. Missing: ${r.missing.join(", ")}</b>` : ""}</p>
+        <p class="small">Fare ${money2(last.fare)} ${last.taxes ? "with taxes and port fees" : "(taxes and port fees may be extra)"}</p>
+        ${drop ? `<p class="fare-drop">Down ${money(drop.amount)} from ${money(drop.from)}</p>` : ""}
+        ${x.ports.length ? `<p>${portTags(x.ports)}</p>` : ""}
+        ${sailed ? "" : `<div class="row reading">${field("New total fare ($)", `<input type="number" inputmode="decimal" min="0" step="any" data-newfare="${esc(x.id)}">`)}<label class="row cost-tax"><input type="checkbox" data-newtaxes="${esc(x.id)}" ${last.taxes ? "checked" : ""}> Includes taxes and port fees</label><button class="btn" data-act="costReading" data-id="${esc(x.id)}">Add today's fare</button></div>`}
+        <details class="more"><summary>${plural(x.readings.length, "fare reading")}</summary><ul class="small">${fares}</ul></details>
+        <button class="btn small warn" data-act="costRemove" data-id="${esc(x.id)}">Remove</button></div>`;
+    };
+    return `<div class="card" id="costList"><h2>My shortlist</h2>${up.length ? `<p class="small muted">Lowest total a night first, for ${plural(costPeople().party, "traveler")}. Fares with and without taxes are not alike: check before you compare.</p>${up.map((s, i) => card(s, i === 0 && !s.r.missing.length && up.length > 1)).join("")}` : `<p class="muted">No upcoming sailings saved.</p>`}</div>
+      ${past.length ? `<div class="card" id="costSailed"><details class="more"><summary>Sailed (${past.length})</summary>${past.map(s => card(s, false, true)).join("")}</details></div>` : ""}`;
+  }
+  function costSave() {
+    const c = st.profile.cruiseCost, fare = RT.typedNum(c.fare), nights = costNights(), name = $("#costName");
+    if (!(fare > 0)) { toast("Type the total fare first"); return; }
+    if (!nights) { toast("Type the number of nights, from 1 to 180"); return; }
+    st.profile.cruiseShortlist.push(RT.newSailing({ name: name ? name.value.trim() : "", line: c.line, startPort: c.startPort, endPort: costEnd(), date: c.date, nights, readings: [{ date: todayIso(), fare, taxes: c.taxes }],
+      ports: [...c.ports], ...costMiles(), parkPerDay: c.parkPerDay, gratuity: c.gratuity, hotel: c.hotel }));
+    if (name) name.value = ""; costRefresh(); toast("Saved to your shortlist");
+  }
+  function costReading(el) {
+    const x = st.profile.cruiseShortlist.find(s => s.id === el.dataset.id), box = el.closest(".sailing"); if (!x || !box) return;
+    const fare = RT.typedNum(box.querySelector("[data-newfare]").value); if (!(fare > 0)) { toast("Type the new fare first"); return; }
+    x.readings.push({ date: todayIso(), fare, taxes: box.querySelector("[data-newtaxes]").checked }); box.querySelector("[data-newfare]").value = ""; costRefresh(); toast("Fare added");
+  }
+
   let cruiseLooking = null; // the text being looked up, so a second Enter or Find does not ask again
   // After a port search, the pages that hold the ship's time boxes update only the port
   // list and the plan, so a time being set while the map answers is never rebuilt.
@@ -464,6 +678,31 @@
   const needsCity = () => !!cityNow() && !pickFresh();
 
   // ---------- trip editor ----------
+  const dateText = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  /* The stop check under each place: what the traveler found, a link to look it up, and the
+     buttons that record it. The app never looks for itself. */
+  function stopCheck(s, di, si) {
+    if (!RT.isPlace(s, si) || (di > 0 && si === 0)) return "";
+    const own = /^https?:\/\//i.test(s.booking_url || ""), url = own ? s.booking_url : `https://www.google.com/search?q=${encodeURIComponent(`${s.name} ${s.address} official site hours`)}`;
+    const fresh = RT.isFresh(st.trip, s), at = `data-d="${di}" data-s="${si}"`;
+    const tag = s.status === "closed" ? `<span class="tag bad">closed that day</span>` : s.status ? `<span class="tag ${fresh ? "good" : ""}">${fresh ? "confirmed open" : "check again: confirmed"} ${dateText(s.checked)}</span>` : "";
+    return `${tag}<a class="stopcheck noprint" href="${esc(url)}" target="_blank" rel="noopener">${own ? "Check its page" : "Look up its hours"}</a>
+      ${s.status && fresh ? "" : `<button class="btn small ghost noprint" data-act="stopOpen" ${at}>Confirm open</button>`}${s.status ? `<button class="btn small ghost noprint" data-act="stopReset" ${at}>Undo</button>` : `<button class="btn small ghost noprint" data-act="stopClosed" ${at}>Closed</button>`}`;
+  }
+  // The detour points on the way to a stop, in its editor.
+  const viaBox = (s, di, si) => si === 0 ? "" : `<div class="viabox"><b class="small">Go this way</b><p class="small muted">Add a point to drive through on the way to this stop, for example around a closed road. The driving links and drive times pass it.</p>
+      ${(s.via || []).map((v, k) => `<div class="row small"><span class="grow">${k + 1}. ${esc(v.name)}</span><button class="btn small warn" data-act="delVia" data-d="${di}" data-s="${si}" data-n="${k}">Remove</button></div>`).join("")}
+      <div class="row"><input type="text" id="via-${di}-${si}" placeholder="Road, town, or place" aria-label="Go this way: road, town, or place"><button class="btn small" data-act="addVia" data-d="${di}" data-s="${si}">Search</button></div><div id="viares-${di}-${si}"></div></div>`;
+  // Road notes for a day: what the traveler read about a road, where, and when.
+  function roadBox(d, di) {
+    const list = d.road_notes || [], open = st.open.has(`road-${di}`), when = iso => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const btn = (act, k, label, cls = "ghost") => `<button class="btn small ${cls}" data-act="${act}" data-d="${di}" data-n="${k}">${label}</button>`;
+    return `${list.map((n, k) => `<div class="roadnote small"><div><span class="tag ${n.status === "closed" ? "bad" : "good"}">${n.status}</span> <b>${esc(n.road)}</b> <span class="muted">checked ${when(n.checked)}</span>${n.source ? ` <a href="${esc(n.source)}" target="_blank" rel="noopener">source</a>` : ""}</div>
+        <div class="row noprint">${btn("roadFresh", k, "Checked now")}${btn("roadFlip", k, n.status === "closed" ? "Mark open" : "Mark closed")}${btn("roadDel", k, "Remove", "warn")}</div></div>`).join("")}
+      <div class="noprint" style="margin-top:8px"><button class="btn small ghost" data-act="roadOpen" data-d="${di}" aria-expanded="${open}">${open ? "Close road note" : "Add a road note"}</button>
+      ${open ? `<div class="row roadform">${field("Road", `<input type="text" id="road-${di}" aria-label="Road" placeholder="US 441 at Newfound Gap">`)}${field("Now", `<select id="roadst-${di}" aria-label="Open or closed"><option value="open">Open</option><option value="closed">Closed</option></select>`)}${field("Source link (optional)", `<input type="url" id="roadsrc-${di}" aria-label="Source link" placeholder="https://">`)}<button class="btn small" data-act="roadAdd" data-d="${di}">Save road note</button></div>
+        <p class="small muted">State road pages are under <b>Weather &amp; Roads</b>. The app does not read closures itself.</p>` : ""}</div>`;
+  }
   const stopLine = (s, di, si, n, shown, leg) => {
     const k = `${di}-${si}`, open = st.open.has(k);
     const when = s.arrive && s.depart ? `${U.hm12(s.arrive)} to ${U.hm12(s.depart)}` : s.arrive ? `arrive ${U.hm12(s.arrive)}` : s.depart ? `leave ${U.hm12(s.depart)}` : "";
@@ -473,18 +712,23 @@
             ${timeSel("Arrive", "timetrip", `days.${di}.stops.${si}.arrive`, s.arrive, { optional: true })}
             ${timeSel("Depart", "timetrip", `days.${di}.stops.${si}.depart`, s.depart, { optional: true })}
             ${timeSel("Timed entry", "timetrip", `days.${di}.stops.${si}.timed_entry`, s.timed_entry, { optional: true })}
+            ${RT.isPlace(s, si) ? [["Opens that day", "opens"], ["Closes that day", "closes"], ["Last entry that day", "last_entry"]].map(([l, k]) => timeSel(l, "timetrip", `days.${di}.stops.${si}.${k}`, s[k], { optional: true })).join("") : ""}
             ${field("Booking link", `<input type="url" data-tripbind="days.${di}.stops.${si}.booking_url" value="${esc(s.booking_url)}">`)}
           </div>
           <div class="row small"><label><input type="checkbox" data-tripbind="days.${di}.stops.${si}.checkin" ${s.checkin ? "checked" : ""}> Hotel check-in</label>
+            <label><input type="checkbox" data-fuel="${di}.${si}" ${RT.isFuel(s) ? "checked" : ""}> Fill up here</label>
             <span class="muted">${s.lat != null && s.lat !== "" ? `${(+s.lat).toFixed(4)}, ${(+s.lon).toFixed(4)}` : "no coordinates"}</span>
             <button class="btn small ghost" data-act="locate" data-d="${di}" data-s="${si}">Find location</button>
             <button class="btn small ghost" data-act="up" data-d="${di}" data-s="${si}" aria-label="Move up">↑</button>
             <button class="btn small ghost" data-act="down" data-d="${di}" data-s="${si}" aria-label="Move down">↓</button>
-            <button class="btn small warn" data-act="del" data-d="${di}" data-s="${si}">Remove</button></div><div id="loc-${di}-${si}"></div>`;
+            <button class="btn small warn" data-act="del" data-d="${di}" data-s="${si}">Remove</button></div><div id="loc-${di}-${si}"></div>${viaBox(s, di, si)}`;
     return `<div class="stop ${open ? "open" : ""}"><div class="num">${shown ? n : "↺"}</div><div>
-          <div class="row line"><div class="grow"><b>${esc(s.name)}</b>${s.ai ? ` ${aiTag(s.aiBy)}` : ""}${s.checkin ? ` <span class="tag">check-in</span>` : ""}${s.timed_entry ? ` <span class="tag">entry ${U.hm12(s.timed_entry)}</span>` : ""}<span class="small muted"> ${when}</span>
-            <div class="small muted">${esc(s.address)}${leg ? ` · ${leg} drive from the last stop` : ""}</div></div>
+          <div class="row line"><div class="grow"><b>${esc(s.name)}</b>${s.ai ? ` ${aiTag(s.aiBy)}` : ""}${s.checkin ? ` <span class="tag">check-in</span>` : ""}${RT.isFuel(s) ? ` <span class="tag">fuel</span>` : ""}${s.timed_entry ? ` <span class="tag">entry ${U.hm12(s.timed_entry)}</span>` : ""}<span class="small muted"> ${when}</span>
+            <div class="small muted">${esc(s.address)}${leg}</div>
+            ${si > 0 && (s.via || []).length ? `<div class="small">Go this way: ${s.via.map(v => esc(v.name)).join(", then ")}</div>` : ""}
+            ${/^fuel$/i.test(s.type || "") && s.lat != null && s.lat !== "" ? `<a class="small" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`gas stations near ${s.lat},${s.lon}`)}" target="_blank" rel="noopener">Find gas stations near this point</a>` : ""}</div>
             <button class="btn small ghost" data-act="toggleStop" data-d="${di}" data-s="${si}" aria-expanded="${open}">${open ? "Done" : "Edit"}</button></div>
+          <div class="stopchk row small" id="chk-${k}">${stopCheck(s, di, si)}</div>
           ${s.notes ? `<div class="small note">${esc(s.notes)}</div>` : ""}
           ${open ? editor : ""}</div></div>`;
   };
@@ -561,21 +805,33 @@
       <div class="row" style="margin-top:8px"><button class="btn" data-act="${mode === "plan" ? "uqBuild" : "uqAdd"}" ${n ? "" : "disabled"}>${mode === "plan" ? "Build my unique trip" : "Add my picks to the trip"}${n ? ` (${n})` : ""}</button></div>
       ${mode === "plan" ? `<p class="small muted">The area with the most picks becomes your base. Picks within a day trip of it join the itinerary; any others are listed on the itinerary page.</p>` : `<p class="small muted">Places go to your free days first, then to the days with the fewest stops. Experiences join the trip's list of unique experiences.</p>`}</div>`;
   }
-  // A missing booking is the traveler's to make, so it never goes to the AI as a problem.
-  const aiCanFix = f => f.level !== "INFO" && f.check !== "booking";
-  function vTrip() {
-    const t = st.trip;
-    if (!t) return `<h1>Trip</h1><div class="card"><p>No trip yet. Answer three questions and pick a destination, or open a saved trip file.</p><div class="row"><button class="btn" data-act="go" data-t="interview">Plan a trip</button><label class="btn ghost">Load trip file<input type="file" accept=".json,application/json" data-act="loadTrip" hidden></label></div></div>`;
+  // Bookings, confirming, road checks, and fuel are the traveler's own, so they never go to the AI as problems.
+  const OWN_CHECKS = new Set(["booking", "confirm", "road closed", "road check", "fuel range"]);
+  const aiCanFix = f => f.level !== "INFO" && !OWN_CHECKS.has(f.check);
+  // The plan check on the itinerary: the count of confirmed places, then each finding with its fixes.
+  function planCheck(t) {
     const all = st.findings, f = all.filter(x => !RT.isOverridden(t, x)), over = all.filter(x => RT.isOverridden(t, x));
     const errs = f.filter(x => x.level === "ERROR").length, warns = f.filter(x => x.level === "WARN").length;
     // Each Fix label is a trial run, worked out once per render and skipped while the app is busy.
-    const labels = new Map(st.busy ? [] : f.map(x => [x, x.level === "INFO" ? "" : RT.quickFixLabel(t, x, st.profile, st.routes)])), fixLabel = x => labels.get(x) || "", simple = f.filter(x => fixLabel(x)).length;
+    const labels = new Map(st.busy ? [] : f.map(x => [x, x.level === "INFO" ? "" : RT.quickFixLabel(t, x, st.profile, st.routes)])), fixLabel = x => labels.get(x) || "", simple = f.filter(x => fixLabel(x) && x.check !== "fuel range").length;
     const aiOn = AIS.aiReady(st.profile), aiName = AIS.AI[AIS.aiProvider(st.profile)].short;
     const findRow = x => { const k = esc(RT.findingKey(x)), lab = fixLabel(x);
       return `<div class="finding ${x.level}"><div class="grow"><span class="lvl ${x.level}">${x.level}</span>${esc(x.day)} | ${esc(x.check)}: ${esc(x.msg)}</div>${x.level === "INFO" ? "" : `<div class="row finding-act noprint">${x.check === "booking" ? `<button class="btn ghost" data-act="go" data-t="budget">Open the booking checklist</button>` : ""}${lab ? `<button class="btn ghost" data-act="qfix" data-k="${k}" ${st.busy ? "disabled" : ""}>${esc(lab)}</button>` : ""}<button class="btn ghost" data-act="override" data-k="${k}" title="Keep it as it is. The plan check stops counting it; Undo brings it back.">Override</button></div>`}</div>`; };
     const fixBar = st.busy || (!errs && !warns && !st.aiUndo) ? "" : `<div class="row fixbar noprint">${simple > 1 ? `<button class="btn" data-act="fixAll">Fix all simple problems (${simple})</button>` : ""}${aiOn && f.some(aiCanFix) ? `<button class="btn ${simple > 1 ? "ghost" : ""}" data-act="aiFix">Fix the problems with AI (${esc(aiName)})</button>` : ""}${t.createdBy === "ai" && errs ? `<button class="btn ghost" data-act="scheduleAI">Let the app schedule it</button>` : ""}${st.aiUndo && st.aiUndo.after === t ? `<button class="btn ghost" data-act="aiUndo">Undo the AI fix</button>` : ""}</div>
       ${!aiOn && errs ? `<p class="small muted">With an AI key in Settings, the AI can try to fix these problems for you. <button class="btn small ghost" data-act="go" data-t="settings">Set it up in Settings</button></p>` : ""}`;
     const routed = t.days.filter(d => st.routes[d.date]).length;
+    const status = st.busy ? `<p class="muted">${esc(st.busy)}</p>` : `<p class="small ${errs ? "lvl ERROR" : warns ? "lvl WARN" : "ok"}">${errs ? `${errs} problem${errs > 1 ? "s" : ""} to fix` : warns ? `${warns} thing${warns > 1 ? "s" : ""} to look at` : "Plan checks out"}${over.length ? ` (${over.length} overridden)` : ""}${routed ? `; drive times checked for ${routed} of ${t.days.length} days` : "; drive times are estimates (Tools, Check drive times)"}.</p>`;
+    const seen = RT.confirmCount(t), places = seen.places ? `<p class="small muted">${seen.confirmed} of ${seen.places} places confirmed open in the 30 days before the trip.</p>` : "";
+    return `${status}${places}
+        ${fixBar}
+        ${f.map(findRow).join("")}
+        ${over.length ? `<details class="more"><summary>${over.length} overridden</summary>${over.map(x => `<div class="finding over"><div class="grow"><span class="lvl">OVERRIDDEN</span>${esc(x.day)} | ${esc(x.check)}: ${esc(x.msg)}</div><div class="row finding-act noprint"><button class="btn ghost" data-act="unoverride" data-k="${esc(RT.findingKey(x))}">Undo</button></div></div>`).join("")}</details>` : ""}`;
+  }
+  // After an edit that must not rebuild the page: check again and redraw only the plan check.
+  function recheck() { runCheck(); const box = $("#planCheck"); if (box && st.trip) box.innerHTML = planCheck(st.trip); persist(); }
+  function vTrip() {
+    const t = st.trip;
+    if (!t) return `<h1>Trip</h1><div class="card"><p>No trip yet. Answer three questions and pick a destination, or open a saved trip file.</p><div class="row"><button class="btn" data-act="go" data-t="interview">Plan a trip</button><label class="btn ghost">Load trip file<input type="file" accept=".json,application/json" data-act="loadTrip" hidden></label></div></div>`;
     const near = t.base ? RT.nearbyDestinations(t, RT_CATALOG, st.profile).slice(0, 6) : [];
     const hasFree = t.days.some(RT.isFreeDay);
     RT.markLegacyAI(t);
@@ -584,7 +840,6 @@
     const aiLegend = aiStops || aiDays || legacyAI ? `<div class="card ai-legend"><p style="margin:0">${aiTag(who.join("; "))} ${legacyAI ? "This trip was drafted by an AI model before the app marked AI items one by one: treat every stop as AI-written. Everything it wrote is UNVERIFIED: check names, addresses, hours, and prices before you go."
       : `marks what an AI model wrote with your key${who.length ? ` (${esc(who.join("; "))})` : ""}: ${aiStops} stop${aiStops === 1 ? "" : "s"}${aiDays ? ` and ${aiDays} day plan${aiDays === 1 ? "" : "s"}` : ""}. Everything it wrote is UNVERIFIED: check names, addresses, hours, and prices before you go.`}</p></div>` : "";
     let n = 0;
-    const status = st.busy ? `<p class="muted">${esc(st.busy)}</p>` : `<p class="small ${errs ? "lvl ERROR" : warns ? "lvl WARN" : "ok"}">${errs ? `${errs} problem${errs > 1 ? "s" : ""} to fix` : warns ? `${warns} thing${warns > 1 ? "s" : ""} to look at` : "Plan checks out"}${over.length ? ` (${over.length} overridden)` : ""}${routed ? `; drive times checked for ${routed} of ${t.days.length} days` : "; drive times are estimates (Tools, Check drive times)"}.</p>`;
     return `<h1>${esc(t.name)}${t.createdBy === "ai" ? ` ${aiTag(t.aiBy)}` : ""}</h1>
       ${aiLegend}
       ${st.tripHint ? `<div class="hint noprint"><div><b>Your trip is drafted and checked.</b> Tap <b>Edit</b> on any stop to change it, or add a stop with the search box under each day. When it looks right, go on to the next steps, or use <b>Next</b> at the bottom of the page:
@@ -600,10 +855,7 @@
           <button class="btn small ghost" data-act="retime" ${Object.keys(st.routes).length ? "" : "disabled"}>Re-time from drive times</button>
           <button class="btn small ghost" data-act="print">Print</button>
           <button class="btn small warn" data-act="clearTrip">Clear trip</button></div></details></div>
-        ${status}
-        ${fixBar}
-        ${f.map(findRow).join("")}
-        ${over.length ? `<details class="more"><summary>${over.length} overridden</summary>${over.map(x => `<div class="finding over"><div class="grow"><span class="lvl">OVERRIDDEN</span>${esc(x.day)} | ${esc(x.check)}: ${esc(x.msg)}</div><div class="row finding-act noprint"><button class="btn ghost" data-act="unoverride" data-k="${esc(RT.findingKey(x))}">Undo</button></div></div>`).join("")}</details>` : ""}
+        <div id="planCheck">${planCheck(t)}</div>
       </div>
       ${uqPanel("trip")}
       ${tripExperiences(t)}
@@ -612,9 +864,10 @@
       ${recCard()}
       ${t.days.map((d, di) => { const r = st.routes[d.date]; return `<div class="card">
         <div class="row dayhead" style="justify-content:space-between"><div class="row"><span class="shield" aria-hidden="true"><small>DAY</small>${di + 1}</span><h2 style="margin:0">Day ${di + 1} | ${U.dayLabel(d.date)}${d.ai ? ` ${aiTag(t.aiBy)}` : ""}</h2></div>
-        ${r ? `<span class="small muted">${Math.round(r.legs.reduce((a, l) => a + l.meters, 0) / 1609.344)} mi, ${(r.legs.reduce((a, l) => a + l.seconds, 0) / 3600).toFixed(1)} h of driving</span>` : ""}</div>
+        ${r ? `<span class="small muted">${Math.round(r.legs.reduce((a, l) => a + l.meters, 0) / 1609.344)} mi, ${(sec => RT.cushion(st.profile.rules) ? `${driveText(sec)}` : `${(sec / 3600).toFixed(1)} h of driving`)(r.legs.reduce((a, l) => a + l.seconds, 0))}</span>` : ""}</div>
         <input type="text" data-tripbind="days.${di}.title" value="${esc(d.title)}" aria-label="Day title">
-        ${d.stops.map((s, si) => { const shown = !(di > 0 && si === 0); if (shown) n++; const leg = r && si > 0 && r.legs[si - 1] ? legText(r.legs[si - 1].seconds) : ""; return stopLine(s, di, si, n, shown, leg); }).join("")}
+        ${d.stops.map((s, si) => { const shown = !(di > 0 && si === 0); if (shown) n++; const leg = !(r && si > 0 && r.legs[si - 1]) ? "" : RT.cushion(st.profile.rules) ? ` · drive from the last stop: ${driveText(r.legs[si - 1].seconds)}` : ` · ${legText(r.legs[si - 1].seconds)} drive from the last stop`; return stopLine(s, di, si, n, shown, leg); }).join("")}
+        ${roadBox(d, di)}
         <div class="row noprint" style="margin-top:8px"><input type="text" id="add-${di}" placeholder="Add a stop: place name or address"><button class="btn small" data-act="addStop" data-d="${di}">Search</button></div><div id="addres-${di}"></div>
       </div>`; }).join("")}
       <div class="row noprint"><button class="btn ghost" data-act="addDay">Add a day</button></div>`;
@@ -622,13 +875,15 @@
 
   // ---------- navigate ----------
   const CAL_NOTE = "The calendar file holds every timed stop, plus a reminder for each open booking deadline. After a change, download and import it again: each stop keeps its own event ID, so a calendar app can match it to the event it already has. Delete by hand the events of stops you removed or bookings you finished, and any events you imported from version 0.8.6 or earlier.";
+  // Waze takes one destination, so each detour point is a link of its own, ahead of the stop.
+  const wazeVia = (s, attrs = "") => (s.via || []).length ? `Go this way first: ${s.via.map(v => `<a href="${esc(RT.wazeLink(v).url)}"${attrs}>${esc(v.name)}</a>`).join(", ")}. Then ` : "";
   function vNavigate() {
     const t = st.trip; if (!t) return noTrip();
     return `<h1>Navigate</h1>
       <div class="card"><h2>Google Maps, one route per day</h2><p class="small muted">Opens the full day with every stop in order. Days over 9 waypoints split into parts (Google Maps app limit). Tap Start for voice navigation.</p>
       <ul>${t.days.map((d, i) => { const L = RT.dayLinks(d); return L.map((u, k) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">Day ${i + 1}, ${U.dayLabel(d.date)}: ${esc(d.title)}${L.length > 1 ? ` (part ${k + 1} of ${L.length})` : ""}</a></li>`).join(""); }).join("")}</ul></div>
-      <div class="card"><h2>Waze, one link per stop</h2><p class="small muted">Waze links take one destination. Tap the next link when you arrive. "(search)" opens an address search; confirm the result.</p>
-      <ol style="padding-left:20px">${RT.allStops(t).map(({ day, s }) => { const w = RT.wazeLink(s); return `<li><a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(s.name)}</a> <span class="small muted">${U.dayLabel(day.date)}${w.search ? " (search)" : ""}</span></li>`; }).join("")}</ol></div>
+      <div class="card"><h2>Waze, one link per stop</h2><p class="small muted">Waze links take one destination. Waze may choose another road than the plan, so a stop with a <b>Go this way</b> point has a link to that point first. Tap the next link when you arrive. "(search)" opens an address search; confirm the result.</p>
+      <ol style="padding-left:20px">${RT.allStops(t).map(({ day, s }) => { const w = RT.wazeLink(s); return `<li>${wazeVia(s, ` target="_blank" rel="noopener"`)}<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(s.name)}</a> <span class="small muted">${U.dayLabel(day.date)}${w.search ? " (search)" : ""}</span></li>`; }).join("")}</ol></div>
       <div class="card noprint"><h2>Downloads and sharing</h2><div class="row">
         <button class="btn" data-act="share">Share links</button>
         <button class="btn ghost" data-act="dlIcs">Calendar (.ics)</button>
@@ -757,6 +1012,11 @@
     const p = st.profile;
     return `<h1>Settings</h1>${vDevices()}
       ${aiSettings(p)}
+      <div class="card"><h2>Vehicle and drive times</h2>
+      <div class="row">${field("Miles on a full tank (0 to skip)", num("profile.vehicle.rangeMiles", p.vehicle.rangeMiles, 'min="0" max="2000" step="10"'))}
+      ${field("Drive time cushion (%)", num("profile.rules.cushionPct", p.rules.cushionPct, 'min="0" max="50" step="1"'))}</div>
+      <p class="small muted">With the miles on a full tank, the plan check warns when a stretch without a fuel stop passes 85 percent of them, counting from a full tank at the start of the trip.</p>
+      <p class="small muted">Routed drive times have no traffic data. A cushion adds that percent to each routed drive in the plan and in the plan check, never to the miles; 10 is a good start. Saved plans keep their times until you tap <b>Re-time from drive times</b> under Tools on the itinerary.</p></div>
       <div class="card"><h2>Place search and routing</h2><p class="small muted">Both are free public services. No sign-up or account is needed, and you can leave both boxes empty.</p>
       ${field("Contact email for place search (optional)", `<input type="email" data-bind="profile.contactEmail" value="${esc(p.contactEmail || "")}" placeholder="Leave empty unless you search a lot">`)}
       <p class="small muted">No sign-up: this is not an account. OpenStreetMap asks people who make large numbers of searches to include an email so its volunteers can reach them if there is a problem. Planning a trip is a light load. If you fill it in, it is sent only with place searches to OpenStreetMap.
@@ -839,11 +1099,11 @@
     let ok = 0, skip = 0;
     for (const d of t.days) {
       const msg = `Checking drive times for ${U.dayLabel(d.date)}…`; st.busy = msg; render();
-      let r = null; try { r = await RT.services.routeDay(d); ok++; } catch (e) { skip++; }
+      let r = null; try { r = await routeFor(d); ok++; } catch (e) { skip++; }
       if (moved(t, msg)) return false;
       if (r) st.routes[d.date] = r;
     }
-    if (ok) t.days.forEach(d => { if (RT.retimeDay(d, st.routes[d.date])) RT.alignDriveDay(d, st.profile); });
+    if (ok) t.days.forEach(d => { if (RT.retimeDay(d, st.routes[d.date], st.profile.rules)) RT.alignDriveDay(d, st.profile); });
     st.busy = ""; runCheck(); render();
     toast(ok ? `Drive times checked for ${ok} day(s)${skip ? `; ${skip} skipped (a stop without a location, or offline)` : ""}` : "Could not reach the routing service; times are estimates for now");
     return true;
@@ -854,10 +1114,13 @@
   const running = new Set();
   const oneBuild = (kind, fn) => async (...a) => { if (running.has(kind)) { toast("Still working on the last request…"); return; } running.add(kind); try { return await fn(...a); } finally { running.delete(kind); } };
 
+  // The route of a day, or an error when the day changed while the router was working: an
+  // old answer never replaces the route of the day as it is now.
+  async function routeFor(d) { const sig = RT.stopSig(d), r = await RT.services.routeDay(d); if (RT.stopSig(d) !== sig) throw new Error("the day changed"); return r; }
   // Route and re-time only the days that changed. Fails soft offline.
   async function routeDays(idx) {
     const t = st.trip; let ok = 0;
-    for (const i of idx) { const d = t && t.days[i]; if (!d) continue; try { st.routes[d.date] = await RT.services.routeDay(d); RT.retimeDay(d, st.routes[d.date]); ok++; } catch (e) { /* stays an estimate */ } }
+    for (const i of idx) { const d = t && t.days[i]; if (!d) continue; try { const r = await routeFor(d); if (st.trip !== t) return ok; st.routes[d.date] = r; RT.retimeDay(d, r, st.profile.rules); ok++; } catch (e) { /* stays an estimate */ } }
     if (idx.length && st.trip === t) { runCheck(); render(); }
     return ok;
   }
@@ -919,11 +1182,12 @@
     },
     qfix: el => { const t = st.trip, x = st.findings.find(f => RT.findingKey(f) === el.dataset.k); if (!t || !x || st.busy) return;
       if (x.check === "lodging") { nameOvernights(t).then(n => { if (n >= 0) toast(n ? "Overnight town named" : "Could not name the town right now (offline?). Type it with Edit."); }); return; }
+      if (x.check === "fuel range") { addFuel(x); return; }
       const changed = RT.quickFix(t, x, st.profile, st.routes);
       if (changed && x.check === "continuity") delete st.routes[x.date];
       runCheck(); render(); toast(changed ? "Fixed" : "That one needs a change by hand: tap Edit on the stop, or use Override"); },
     fixAll: () => { const t = st.trip; if (!t || st.busy) return; let n = 0, named = false;
-      for (let pass = 0; pass < 3; pass++) { const list = RT.checkTrip(t, st.profile, st.routes).filter(f => !RT.isOverridden(t, f) && RT.quickFixLabel(t, f, st.profile, st.routes));
+      for (let pass = 0; pass < 3; pass++) { const list = RT.checkTrip(t, st.profile, st.routes).filter(f => f.check !== "fuel range" && !RT.isOverridden(t, f) && RT.quickFixLabel(t, f, st.profile, st.routes));
         let moved = 0; list.forEach(f => { if (f.check === "lodging") { named = true; return; } if (RT.quickFix(t, f, st.profile, st.routes)) { moved++; if (f.check === "continuity") delete st.routes[f.date]; } });
         n += moved; if (!moved) break; }
       runCheck(); render(); if (named) nameOvernights(t);
@@ -973,6 +1237,14 @@
       setTab("destinations");
     },
     cruiseFind: () => cruiseFind(),
+    costPortDel: el => { const g = el.dataset.g, c = st.profile.cruiseCost; c[g] = c[g].filter(x => x !== el.dataset.k); costPortsShow(g); },
+    costUseFare: el => { const v = st.profile.cruiseCost.checks[el.dataset.k], f = $("[data-cost=fare]"); if (!(RT.typedNum(v) > 0)) { toast("Type the fare you found first"); return; }
+      st.profile.cruiseCost.fare = v; if (f) f.value = v; costRefresh(); toast(`Fare set to ${money2(+v)}`); },
+    costDetails: () => { st.details = true; setTab("interview"); },
+    costRetry: () => { costFailed = ""; costRoute(); },
+    costSave: () => costSave(),
+    costReading: el => costReading(el),
+    costRemove: el => { if (!confirmBox("Remove this sailing and its fare readings?")) return; st.profile.cruiseShortlist = st.profile.cruiseShortlist.filter(x => x.id !== el.dataset.id); costRefresh(); },
     cruiseUse: el => {
       const port = cruisePort(); if (!port) return;
       const t = RT.portTrip(st.profile, port, cruiseOpts(), cruiseDate(), el.dataset.plan); if (!t) return;
@@ -998,9 +1270,20 @@
     hideTripHint: () => { st.tripHint = false; try { localStorage.setItem(HINT_TRIP, "hide"); } catch (e) { } render(); },
     buildAI: oneBuild("ai", async el => { const r = st.recs[+el.dataset.i]; await aiBuild(r.dest); }),
     aiOpen: oneBuild("ai", async () => { const notes = prompt("Describe the trip you want (places, pace, must-sees):") || ""; await aiBuild(null, notes); }),
+    stopOpen: el => markStop(el, "open"), stopClosed: el => markStop(el, "closed"), stopReset: el => markStop(el, ""),
+    addVia: el => { const di = +el.dataset.d, si = +el.dataset.s, t = st.trip, d = t.days[di], s = d.stops[si], box = $(`#via-${di}-${si}`);
+      searchInto(box.value, `#viares-${di}-${si}`, r => { if (st.trip !== t || !d.stops.includes(s)) return; s.via = [...(s.via || []), { name: r.label.split(",").slice(0, 2).join(","), lat: r.lat, lon: r.lon }]; viaChanged(di); }); },
+    delVia: el => { const di = +el.dataset.d, s = st.trip.days[di].stops[+el.dataset.s]; s.via.splice(+el.dataset.n, 1); if (!s.via.length) delete s.via; viaChanged(di); },
+    roadOpen: el => { const k = `road-${el.dataset.d}`; st.open.has(k) ? st.open.delete(k) : st.open.add(k); render(); },
+    roadAdd: el => { const di = +el.dataset.d, road = $(`#road-${di}`).value.trim(), src = $(`#roadsrc-${di}`).value.trim(); if (!road) { toast("Type the road's name first"); return; }
+      if (src && !/^https?:\/\//i.test(src)) { toast("A source link starts with https://"); return; }
+      const d = st.trip.days[di]; d.road_notes = [...(d.road_notes || []), { road, status: $(`#roadst-${di}`).value, source: src, checked: new Date().toISOString() }]; st.open.delete(`road-${di}`); runCheck(); render(); },
+    roadFresh: el => { roadNote(el).checked = new Date().toISOString(); runCheck(); render(); },
+    roadFlip: el => { const n = roadNote(el); n.status = n.status === "closed" ? "open" : "closed"; n.checked = new Date().toISOString(); runCheck(); render(); },
+    roadDel: el => { const d = st.trip.days[+el.dataset.d]; d.road_notes.splice(+el.dataset.n, 1); if (!d.road_notes.length) delete d.road_notes; runCheck(); render(); },
     check: () => { runCheck(); render(); },
-    routeAll: async () => { const t = st.trip; let ok = 0, skip = 0; for (const d of t.days) { st.busy = `Routing ${U.dayLabel(d.date)}…`; render(); try { st.routes[d.date] = await RT.services.routeDay(d); ok++; } catch (e) { skip++; } } st.busy = ""; runCheck(); render(); toast(`Routed ${ok} day(s)${skip ? `, skipped ${skip} (missing coordinates or offline)` : ""}`); },
-    retime: () => { let n = 0; st.trip.days.forEach(d => { if (RT.retimeDay(d, st.routes[d.date])) n++; }); runCheck(); render(); toast(n ? `Re-timed ${n} day(s) from routed drive times` : "Tap Check drive times first"); },
+    routeAll: async () => { const t = st.trip; let ok = 0, skip = 0; for (const d of t.days) { st.busy = `Routing ${U.dayLabel(d.date)}…`; render(); try { const r = await routeFor(d); if (st.trip !== t) return; st.routes[d.date] = r; ok++; } catch (e) { skip++; } } st.busy = ""; runCheck(); render(); toast(`Routed ${ok} day(s)${skip ? `, skipped ${skip} (missing coordinates or offline)` : ""}`); },
+    retime: () => { let n = 0; st.trip.days.forEach(d => { if (RT.retimeDay(d, st.routes[d.date], st.profile.rules)) n++; }); runCheck(); render(); toast(n ? `Re-timed ${n} day(s) from routed drive times` : "Tap Check drive times first"); },
     saveTrip: () => download(`${slug(st.trip.name)}.json`, RT.tripJson(st.trip, st.profile), "application/json"),
     clearTrip: () => { if (confirmBox("Clear the current trip?")) { st.trip = null; st.uq = null; st.routes = {}; st.findings = []; st.weather = []; render(); } },
     print: () => window.print(),
@@ -1022,6 +1305,25 @@
     hideInstall: () => { try { localStorage.setItem(HINT, "hide"); } catch (e) { } showInstall(); toast("Install steps are in Settings any time"); },
     reset: () => { if (confirmBox("Erase all saved data in this browser?")) { try { localStorage.removeItem(KEY); } catch (e) { } location.reload(); } }
   };
+  const roadNote = el => st.trip.days[+el.dataset.d].road_notes[+el.dataset.n];
+  // Only the stop's own line and the plan check change, so an open editor stays as it is.
+  function markStop(el, status) {
+    const { d, s: si } = el.dataset, s = st.trip.days[+d].stops[+si];
+    if (status) { s.status = status; s.checked = todayIso(); } else { delete s.status; delete s.checked; }
+    recheck(); $(`#chk-${d}-${si}`).innerHTML = stopCheck(s, +d, +si);
+  }
+  // A detour changes the road, so that day is routed and timed again.
+  function viaChanged(di) { delete st.routes[st.trip.days[di].date]; runCheck(); render(); routeDays([di]).then(ok => { if (!ok) toast("Could not check the new drive time; try Check drive times under Tools"); }); }
+  async function addFuel(f) {
+    const t = st.trip, spot = () => RT.fuelPoint(t, f, st.profile, st.routes), at = spot(); if (!at) return;
+    const msg = "Finding a town for the fuel stop…"; st.busy = msg; render();
+    let town = ""; try { town = await AIS.townAt(at.lat, at.lon); } catch (e) { /* the point's coordinates are used */ }
+    if (moved(t, msg)) return;
+    st.busy = "";
+    if (JSON.stringify(spot()) !== JSON.stringify(at)) { runCheck(); render(); toast("The plan changed meanwhile; try again"); return; }
+    RT.addFuelStop(t, at, town); delete st.routes[t.days[at.di].date]; st.open = new Set(); runCheck(); render();
+    await routeDays([at.di]); if (st.trip === t) toast(`Added a fuel stop${town ? ` near ${town}` : ""}. Pick a station there before you go.`);
+  }
   function confirmBox(msg) { return window.confirm(msg); }
   function move(di, si, dir) { const a = st.trip.days[di].stops, j = si + dir; if (j < 0 || j >= a.length) return; [a[si], a[j]] = [a[j], a[si]]; delete st.routes[st.trip.days[di].date]; runCheck(); render(); }
 
@@ -1059,11 +1361,11 @@
   }
 
   function linksText() { const t = st.trip; const L = [`${t.name}`, ""]; t.days.forEach((d, i) => RT.dayLinks(d).forEach((u, k, a) => L.push(`Day ${i + 1} ${U.dayLabel(d.date)}${a.length > 1 ? ` part ${k + 1}` : ""}: ${u}`))); return L.join("\n"); }
-  function linksHtml() { const t = st.trip; return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(t.name)} links</title><body style="font-family:system-ui;max-width:640px;margin:auto;padding:16px"><h1>${esc(t.name)}</h1><h2>Google Maps, one route per day</h2><ul>${t.days.map((d, i) => RT.dayLinks(d).map((u, k, a) => `<li><a href="${esc(u)}">Day ${i + 1}, ${U.dayLabel(d.date)}: ${esc(d.title)}${a.length > 1 ? ` (part ${k + 1})` : ""}</a></li>`).join("")).join("")}</ul><h2>Waze, one link per stop</h2><ol>${RT.allStops(t).map(({ day, s }) => { const w = RT.wazeLink(s); return `<li><a href="${esc(w.url)}">${esc(s.name)}</a>${s.ai ? " (AI)" : ""} (${U.dayLabel(day.date)}${w.search ? ", search" : ""})</li>`; }).join("")}</ol></body>`; }
+  function linksHtml() { const t = st.trip; return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(t.name)} links</title><body style="font-family:system-ui;max-width:640px;margin:auto;padding:16px"><h1>${esc(t.name)}</h1><h2>Google Maps, one route per day</h2><ul>${t.days.map((d, i) => RT.dayLinks(d).map((u, k, a) => `<li><a href="${esc(u)}">Day ${i + 1}, ${U.dayLabel(d.date)}: ${esc(d.title)}${a.length > 1 ? ` (part ${k + 1})` : ""}</a></li>`).join("")).join("")}</ul><h2>Waze, one link per stop</h2><ol>${RT.allStops(t).map(({ day, s }) => { const w = RT.wazeLink(s); return `<li>${wazeVia(s)}<a href="${esc(w.url)}">${esc(s.name)}</a>${s.ai ? " (AI)" : ""} (${U.dayLabel(day.date)}${w.search ? ", search" : ""})</li>`; }).join("")}</ol></body>`; }
   function itineraryHtml() {
     RT.markLegacyAI(st.trip);
     const t = st.trip, b = RT.budget(t, st.profile, st.routes), states = tripStates().map(a => RT_STATE_BY_ABBR[a]).filter(Boolean);
-    const rows = RT.allStops(t).map(({ n, day, s }) => `<tr><td>${n}</td><td>${U.dayLabel(day.date)}</td><td>${U.hm12(s.arrive || s.depart)}</td><td><b>${esc(s.name)}</b>${s.ai ? " (AI)" : ""}${s.checkin ? " (check-in)" : ""}</td><td>${esc(s.address)}</td></tr>`).join("");
+    const rows = RT.allStops(t).map(({ n, day, s }) => `<tr><td>${n}</td><td>${U.dayLabel(day.date)}</td><td>${U.hm12(s.arrive || s.depart)}</td><td><b>${esc(s.name)}</b>${s.ai ? " (AI)" : ""}${s.checkin ? " (check-in)" : ""}${s.status ? ` (${s.status === "open" ? "confirmed open" : "closed that day"}, checked ${dateText(s.checked)})` : ""}${(s.via || []).length ? `<br>Go this way: ${s.via.map(v => esc(v.name)).join(", then ")}` : ""}</td><td>${esc(s.address)}</td></tr>`).join("");
     const who = aiWho(t), anyAI = t.createdBy === "ai" || t.days.some(d => d.ai || d.stops.some(x => x.ai));
     const aiNote = anyAI ? `<p><b>AI marks:</b> stops marked (AI) were written by an AI model with your key${who.length ? ` (${esc(who.join("; "))})` : ""}${t.createdBy === "ai" ? ", and so was this trip's day-by-day plan" : ""}.${t.aiLegacy ? " This trip was drafted before the app marked AI items one by one, so every stop except home is marked." : ""} They are UNVERIFIED: check names, addresses, hours, and prices before you travel.</p>` : "";
     return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(t.name)}</title>
@@ -1072,6 +1374,7 @@
 ${aiNote}<h2>Stop-by-stop list</h2><table border="1" cellpadding="5" style="border-collapse:collapse;width:100%;font-size:14px"><tr><th>#</th><th>Day</th><th>Time</th><th>Stop</th><th>Address</th></tr>${rows}</table>
 ${(() => { const xs = tripExpItems(t); return xs.length ? `<h2>Unique experiences</h2><ul>${xs.map(e => `<li>${esc(e.text)}${e.mine ? " (your pick)" : ""}</li>`).join("")}</ul>` : ""; })()}<h2>Navigation</h2><ul>${t.days.map((d, i) => RT.dayLinks(d).map((u, k, a) => `<li><a href="${esc(u)}">Day ${i + 1} ${esc(d.title)}${a.length > 1 ? ` part ${k + 1}` : ""}</a></li>`).join("")).join("")}</ul>
 ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy online: ${fishLinks(t.states || [])}</p>` : ""}<h2>Weather and road watch</h2><ul>${states.map(s => `<li><a href="${esc(s.roads)}">${esc(s.name)} road conditions</a></li>`).join("")}<li><a href="https://www.nps.gov/planyourvisit/alerts.htm">NPS alerts</a></li>${t.days.map(d => { const s = d.stops[d.stops.length - 1]; return s.lat != null && s.lat !== "" ? `<li><a href="${esc(RT.services.forecastPage(s.lat, s.lon))}">Forecast: ${esc(s.name)} (${U.dayLabel(d.date)})</a></li>` : ""; }).join("")}</ul>
+${t.days.some(d => d.road_notes) ? `<h2>Road notes</h2><ul>${t.days.flatMap(d => (d.road_notes || []).map(n => `<li>${U.dayLabel(d.date)}: ${esc(n.road)}, ${n.status}, checked ${new Date(n.checked).toLocaleString("en-US")}${n.source ? ` (<a href="${esc(n.source)}">source</a>)` : ""}</li>`)).join("")}</ul>` : ""}
 <h2>Plan check</h2><ul>${(st.findings.length ? st.findings : [{ level: "INFO", day: "", check: "", msg: "No findings at export time" }]).map(f => `<li><b>${RT.isOverridden(t, f) ? "OVERRIDDEN" : f.level}</b> ${esc(f.day)} ${esc(f.check)} ${esc(f.msg)}</li>`).join("")}</ul>
 <p style="font-size:12px;color:#666">Planning only; verify hours, prices, and closures before travel. Map data © OpenStreetMap contributors.</p></body>`;
   }
@@ -1129,6 +1432,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
     setPath(el.dataset.bind, el.value); st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); persist(); };
   const fbInput = e => { const el = e.target; if (el.dataset && el.dataset.fb) { st.fb[el.dataset.fb] = el.type === "checkbox" ? el.checked : el.value; persist(); }
     if (el.dataset && el.dataset.uq && st.uq) st.uq.a[el.dataset.uq] = el.value;
+    if (el.dataset && (el.dataset.cost || el.dataset.check)) costInput(el);
     if (el.dataset && el.dataset.live) liveCruise(el); };
   view.addEventListener("input", fbInput);
   // A date or time box left empty shows the value the plan still uses.
@@ -1139,10 +1443,13 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
   function timePicked(sel) {
     const g = sel.closest(".tsel"); if (!g) return; const v = timeOf(g);
     if (g.dataset.timetrip) { const ks = g.dataset.timetrip.split("."), last = ks.pop(), o = ks.reduce((x, k) => x && x[k], st.trip); if (!o || (o[last] || "") === v) return;
-      o[last] = v; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; if (last === "timed_entry") runCheck(); persist(); return; }
+      o[last] = v; if (["opens", "closes", "last_entry"].includes(last)) { recheck(); return; } // the drive stays the same
+      if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; if (last === "timed_entry") recheck(); persist(); return; }
     const path = g.dataset.timebind; if (!path || !v || String(getPath(path) ?? "") === v) return; // a profile time is never blank
     setPath(path, v); if (g.dataset.live) { st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); } persist();
   }
+  // A day the month does not have becomes the month's last day.
+  const clampDay = (m, d) => { if (!m.value || !d.value) return; const [y, mo] = m.value.split("-").map(Number), last = new Date(Date.UTC(y, mo, 0)).getUTCDate(); if (+d.value > last) d.value = String(last); };
   /* A tick or a date on the booking checklist saves at once. Only the line under it changes:
      the row keeps its place and its dropdowns until the page is opened again. */
   function bookPicked(row, el) {
@@ -1153,7 +1460,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
       const m = g.querySelector("[data-dpart=m]"), d = g.querySelector("[data-dpart=d]"), clock = g.querySelector(".tsel"), k = g.dataset.datebook;
       if (el === m && !m.value) { d.value = ""; if (clock) clock.querySelector("[data-tpart=h]").value = ""; }
       if (m.value && d.value) {
-        const [y, mo] = m.value.split("-").map(Number), last = new Date(Date.UTC(y, mo, 0)).getUTCDate(); if (+d.value > last) d.value = String(last);
+        clampDay(m, d);
         const t = clock ? timeOf(clock) : ""; s[k] = `${m.value}-${d.value}${t ? `T${t}` : ""}`;
       } else delete s[k];
     }
@@ -1164,16 +1471,23 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
     fbInput(e);
     const el = e.target, row = el.closest("[data-book]");
     if (row) { bookPicked(row, el); return; }
+    if (el.dataset.cost === "miles" || el.dataset.cost === "milesBack") { costFillMiles(); costRefresh(); return; }
+    if (el.closest("[data-costdate]")) { costDatePicked(el); return; }
+    if (el.dataset.portadd) { const g = el.dataset.portadd, a = st.profile.cruiseCost[g]; if (el.value && !a.includes(el.value)) a.push(el.value); el.value = ""; costPortsShow(g); return; }
+    if (el.dataset.fuel) { const [d, k] = el.dataset.fuel.split("."), s = st.trip.days[+d].stops[+k]; if (el.checked) s.fuel = true; else { delete s.fuel; if (/^fuel$/i.test(s.type || "")) s.type = "Stop"; } recheck(); return; }
     if (el.dataset.license) { if (el.checked) st.trip.fishing_license = true; else delete st.trip.fishing_license; persist(); return; }
     if (el.dataset.tpart) { timePicked(el); return; }
     if (el.dataset.recday != null && st.rec) st.rec.picked.set(el.dataset.recday, +el.value);
     if (el.dataset.where) { const cruise = el.value === "@cruise"; st.profile.cruise.on = cruise; if (!cruise) st.profile.destState = el.value; st.recs = [];
       if (!cruise && st.tab === "destinations" && cityNow()) { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } else render(); }
     if (el.dataset.live) return; // saved by fbInput above, without rebuilding the page
-    if (el.dataset.bind && !el.dataset.where) { let v = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? 0 : +el.value) : el.value; if (el.dataset.bind === "month") v = v ? +v : null; setPath(el.dataset.bind, v); if (el.dataset.rescore || el.dataset.bind === "startDate" || el.dataset.bind === "nights") st.recs = [];
+    if (el.dataset.bind && !el.dataset.where) { let v = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? 0 : +el.value) : el.value; if (el.dataset.bind === "month") v = v ? +v : null; setPath(el.dataset.bind, v);
+      if (el.dataset.bind === "profile.vehicle.rangeMiles" || el.dataset.bind === "profile.rules.cushionPct") { fixTimes(st.profile); el.value = getPath(el.dataset.bind); runCheck(); } if (el.dataset.rescore || el.dataset.bind === "startDate" || el.dataset.bind === "nights") st.recs = [];
       if (el.dataset.city || (el.dataset.bind === "profile.destState" && cityNow())) { st.recs = []; if (st.tab === "destinations") { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } else if (el.dataset.city) persist(); else render(); }
       else if (el.dataset.rescore) render(); else persist(); }
-    if (el.dataset.tripbind) { const ks = el.dataset.tripbind.split("."); const last = ks.pop(); const o = ks.reduce((x, k) => x[k], st.trip); o[last] = el.type === "checkbox" ? el.checked : el.value; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; persist(); }
+    if (el.dataset.tripbind) { const ks = el.dataset.tripbind.split("."); const last = ks.pop(); const o = ks.reduce((x, k) => x[k], st.trip); o[last] = el.type === "checkbox" ? el.checked : el.value; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; persist();
+      // Another name or address is another place, so what was confirmed no longer counts.
+      if ((last === "name" || last === "address") && o.status) { RT.uncheckStop(o); recheck(); const c = $(`#chk-${ks[1]}-${ks[3]}`); if (c) c.innerHTML = stopCheck(o, +ks[1], +ks[3]); toast("This place changed: confirm it again"); } }
     if (el.dataset.act === "loadTrip" || el.dataset.act === "restore") readFile(el);
   });
   view.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset && e.target.dataset.city) { e.preventDefault(); st.profile.destCity = e.target.value; st.recs = []; if (st.tab === "interview") actions.findDest(); else { render(); resolveCity().then(() => { if (st.tab === "destinations") render(); }); } return; }
@@ -1183,7 +1497,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
   view.addEventListener("toggle", e => { if (e.target.dataset && e.target.dataset.details) st.details = e.target.open; }, true);
   // Trip files written for the command-line version keep days beside the trip and use snake_case rules.
   function fromCommandLine(j) {
-    const map = { max_drive_hours: "maxDriveHours", checkin_target: "checkinTarget", checkin_window_minutes: "checkinWindow", ticket_margin_minutes: "ticketMargin", arrive_before_sunset: "arriveBeforeSunset" };
+    const map = { max_drive_hours: "maxDriveHours", checkin_target: "checkinTarget", checkin_window_minutes: "checkinWindow", ticket_margin_minutes: "ticketMargin", arrive_before_sunset: "arriveBeforeSunset", cushion_pct: "cushionPct" };
     Object.entries(j.trip.rules || {}).forEach(([k, v]) => { if (map[k]) st.profile.rules[map[k]] = v; });
     const states = new Set();
     j.days.forEach(d => d.stops.forEach(x => { const m = String(x.address || "").match(/,\s*([A-Z]{2})\b/); if (m && RT_STATE_BY_ABBR[m[1]] && x.type !== "Home") states.add(m[1]); }));
@@ -1192,7 +1506,7 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
   function readFile(el) {
     const f = el.files[0]; if (!f) return; const rd = new FileReader();
     rd.onload = () => { try { const j = JSON.parse(rd.result);
-      if (j.format === "road-trip-planner-backup/1") { st.profile = Object.assign(RT.defaultProfile(), j.profile); st.trip = j.trip; st.routes = j.routes || {}; toast("Data restored"); }
+      if (j.format === "road-trip-planner-backup/1") { st.profile = Object.assign(RT.defaultProfile(), j.profile); fillGroups(st.profile); RT.tidyCruiseCost(st.profile, RT_CRUISE_COSTS, RT_PORTS); st.trip = j.trip; st.routes = j.routes || {}; toast("Data restored"); }
       else if (j.trip && j.trip.days) { st.trip = j.trip; if (j.rules) Object.assign(st.profile.rules, j.rules); st.routes = {}; toast("Trip loaded"); }
       else if (j.trip && Array.isArray(j.days)) { st.trip = fromCommandLine(j); st.routes = {}; toast("Trip loaded"); }
       else throw new Error("not a trip file");

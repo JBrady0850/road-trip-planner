@@ -294,3 +294,24 @@ main:focus { outline: none; }
 .dsel select, .bookdate .tsel select { min-height: 44px; }
 @media (max-width: 640px) { .booklist details { margin-left: 0; } .booklist details > summary { margin-left: 48px; } }
 @media (min-width: 641px) { .booklink { margin-left: 0; } }
+
+/* 0.9.0: cruise cost page and shortlist */
+@media (min-width: 1240px) and (max-width: 1420px) { #tabs { gap: 2px; } #tabs button { padding: 8px 6px; } } /* ten tabs on one row */
+.cost-total { margin: 4px 0 10px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; font: 700 2.2rem/1.1 var(--display); color: var(--accent); } .cost-total span { font-size: 1.8rem; color: var(--ink); }
+.cost-lines { list-style: none; margin: 0 0 10px; padding: 0; } .cost-lines li { padding: 8px 0; border-top: 1px solid var(--line); } .cost-lines p { margin: 2px 0 0; }
+.cost-row { display: flex; gap: 12px; justify-content: space-between; } .cost-row b { white-space: nowrap; }
+.cost-notes { margin: 0 0 10px; padding-left: 20px; } .cost-warn { color: var(--err); }
+.cost-tax { min-height: 44px; flex: 1 1 200px; } .cost-tax input { flex: none; }
+.tag.avoid { background: var(--err); color: var(--panel); font-weight: 700; } .tag.new, .tag.best-night { background: var(--ok); color: var(--panel); font-weight: 700; }
+.portpick { margin: 6px 0 12px; } .portpick p { margin: -4px 0 6px; }
+.sailing { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; } .sailing p { margin: 4px 0; } .fare-drop { color: var(--ok); font-weight: 700; }
+.farecheck { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: end; border-top: 1px solid var(--line); padding: 8px 0; } .farecheck .btn { margin-bottom: 10px; } .farecheck p { flex: 1 1 100%; margin: 0; }
+.field[hidden] { display: none; }
+
+/* 0.9.0: stop checks, detour points, and road notes on the itinerary */
+.stopchk { gap: 6px 10px; margin-top: 4px; } .stopchk:empty { display: none; } .stopchk a { display: inline-flex; align-items: center; min-height: 36px; }
+.tag.good { background: var(--ok); color: var(--panel); } .tag.bad { background: var(--err); color: var(--panel); }
+.viabox { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); } .viabox p { margin: 2px 0 6px; } .viabox .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } .viabox input { flex: 1 1 180px; min-width: 0; }
+.roadnote { padding: 8px 0; border-bottom: 1px dashed var(--line); overflow-wrap: anywhere; } .roadnote .row { margin-top: 6px; }
+.roadform { align-items: flex-end; margin-top: 8px; } .roadform .field { flex: 1 1 200px; min-width: 0; }
+@media (max-width: 640px) { .stopchk a { min-height: 44px; } }

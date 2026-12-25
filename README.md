@@ -49,8 +49,8 @@ Each device keeps its own trips. To move a trip to another device, use
 The tabs across the top are numbered in the order you plan: **1 Plan**, **2 Trips**,
 **3 Itinerary**, **4 Navigate**, **5 Weather & Roads**, **6 Budget & Booking**. Every
 step ends with a **Next** button that takes you to the following step, and a
-**Back** button. The last step ends with **Save my trip**. **Cruise Day**, 50 States,
-Settings, and Feedback are always one tap away on the right.
+**Back** button. The last step ends with **Save my trip**. **Cruise Day**,
+**Cruise Cost**, 50 States, Settings, and Feedback are always one tap away on the right.
 
 Going ashore from a cruise ship? On step 1, set **Where to** to **Cruise port (one
 day ashore)**. The step then asks for the port and the ship's times instead of your
@@ -89,6 +89,7 @@ Screenshots use a sample traveler from Knoxville, TN; weather shown is sample da
 | **7. 50-state tracker.** Tap states visited; the current trip is outlined. ![50-state tracker](docs/images/07-tracker.png) | **8. Tablet.** The same app on an iPad or Android tablet, added to the home screen. ![Tablet](docs/images/08-tablet.png) |
 | **9. Give feedback.** Testers answer a few questions; one tap fills in the GitHub form, or saves the answers as a file. ![Feedback](docs/images/10-feedback.png) | **10. Know the town?** Type it in City; that trip comes first, and the rest of the state follows, ranked. ![City first](docs/images/11-city.png) |
 | **11. A day in port.** Pick the port and the ship's times; compare a cruise excursion, a private driver, and a rental car. ![Cruise Day](docs/images/12-cruise.png) | **12. Start from a port.** On step 1, Where to takes a cruise port; the port and the ship's times replace home and nights. ![Cruise port on the Plan step](docs/images/13-cruise-plan.png) |
+| **13. What the cruise really costs.** Type a fare; see the trip total and the cost a night, then keep sailings on a shortlist. ![Cruise Cost](docs/images/14-cruise-cost.png) | |
 
 ## Run it from a download (optional)
 
@@ -204,12 +205,29 @@ works: upload the `app` folder as is.
    way, the trip can run more nights than you asked for, and the plan check says so. A new AI draft with errors gets one
    automatic fix attempt; if errors remain, **Let the app schedule it** keeps the AI's
    places that fit and builds the days with the app's own planner.
+   **Stop check:** each place on the itinerary has a link to look it up, then **Confirm
+   open** or **Closed**, and under **Edit** its opening, closing, and last-entry times for
+   that day. The top of the plan counts the places confirmed in the 30 days before the
+   trip. The plan check flags a closed place, a visit outside its hours, and an arrival
+   after last entry, and gives one reminder about unconfirmed places from four weeks
+   before the trip.
+   **Fuel range:** enter **Miles on a full tank** in Settings and the plan check warns
+   when a stretch without a fuel stop passes 85 percent of it, counting from a full tank
+   at the start. One tap adds a fuel stop near that point; it is a point on the road, not
+   a checked gas station, so pick a station there. Or tick **Fill up here** on any stop.
 7. **Drive times:** real drive times from the free OSRM router, applied to every
    arrival and departure automatically; rerun any time from **Tools** on the Itinerary page.
+   Routed times have no traffic data, so Settings has a **Drive time cushion** from 0 to 50
+   percent (0 at first; 10 is a good start). It adds time to each routed drive, never
+   miles, and the itinerary shows both times.
 8. **Navigate:** Google Maps links with every stop for each day (split automatically
    above the Google Maps app limit of 9 waypoints), Waze links for each stop (Waze
    takes one destination per link), a calendar file, My Maps CSV pins, and KML route
-   layers. Each stop has a permanent ID in the calendar file, so moving or adding stops
+   layers. To steer a drive, for example around a closed road, open **Edit** on a stop and
+   add a **Go this way** point: the Google Maps link and the drive times pass it right
+   before the stop, and Waze gets a link to that point first. **Add a road note** on a day
+   records a road as open or closed, with a source link and the time you checked. Each
+   stop has a permanent ID in the calendar file, so moving or adding stops
    no longer changes the ID of the others when you download the file again. Delete by
    hand the events of stops you removed, and any events you imported from version 0.8.6
    or earlier.
@@ -250,8 +268,24 @@ works: upload the `app` folder as is.
    works with Navigate and the saved itinerary. The app does not book anything, and
    it cannot see excursion prices or availability. Whether a port is a tender port
    changes by call, so confirm it on your ship's daily schedule.
-12. **50 states:** tap to mark states visited; finished trips mark their states.
-13. **Optional AI itineraries:** in Settings, pick Claude (Anthropic), ChatGPT
+12. **Cruise cost:** the **Cruise Cost** tab turns a cruise fare into the cost of the
+    whole trip and the cost a night. It adds gratuities (a table of 19 cruise lines),
+    the way to the port, and a hotel the night before. For the way to the port it
+    compares driving your own vehicle and parking with two one-way rental cars, uses
+    the cheaper one, and shows the other beside it. Drive miles come from the router,
+    or type them; the page works offline with typed miles. Each price in the tables
+    shows its source and the day it was read, and any price you type replaces it. The rental car,
+    tolls, and hotel numbers are planning values, not quotes. A cost the app does not
+    know is named, never counted as $0, and the total then says **not final**. Set your
+    own fare limits, ports to avoid, and ports you have visited (all empty at first);
+    the page warns about a fare over the limit or a port on your list and counts new
+    ports. Cruises of 7 or more nights show the leave days they use, with weekends and
+    federal holidays left out. **Save to my shortlist** keeps a sailing on this device; add a new fare
+    whenever you check, and the list shows the drop from the lowest earlier fare
+    and puts the lowest total a night first. The app does not read prices from any
+    cruise site and does not book.
+13. **50 states:** tap to mark states visited; finished trips mark their states.
+14. **Optional AI itineraries:** in Settings, pick Claude (Anthropic), ChatGPT
     (OpenAI), Gemini (Google), or Grok (xAI), and paste your own API key from that
     provider's key page (linked there). The AI can then write a custom itinerary,
     which goes through the same checks, and add ideas to Make my trip unique.
@@ -259,7 +293,7 @@ works: upload the `app` folder as is.
     on the trip, each day plan, and each stop, and "(AI)" follows those stops in the
     saved itinerary, links page, calendar, CSV, and map files. The key stays in your
     browser and goes only to that provider; backups leave every key out.
-14. **Feedback:** the **Feedback** tab asks testers what they tried, how easy it
+15. **Feedback:** the **Feedback** tab asks testers what they tried, how easy it
     was, what worked, and what to change. **Open on GitHub** fills in the tester form
     for them; **Save as a file** works without a GitHub account.
 
@@ -284,6 +318,7 @@ app/                 the app (open index.html)
   data/catalog.js    destinations: edit or add your own
   data/states.js     50 states, road-condition links, fishing license pages
   data/ports.js      192 cruise ports with places near each (Cruise Day tab)
+  data/cruise-costs.js  port parking prices and gratuity rates, each with its source and date
   js/engine.js       scoring, drafting, checker, links, exports (no network)
   js/services.js     place search, routing, weather, optional AI
   js/app.js          interface

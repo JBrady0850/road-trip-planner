@@ -43,7 +43,9 @@ def main(argv=None) -> int:
         for d in t.days:
             if d.date in routes:
                 r = routes[d.date]
-                print(f"[INFO] {d.label} | route: {r.total_miles:.0f} mi, {r.total_hours:.1f} h driving")
+                pct = t.rules["cushion_pct"]
+                extra = f", {r.total_hours * (100 + pct) / 100:.1f} h with your {pct}% cushion" if pct else ""
+                print(f"[INFO] {d.label} | route: {r.total_miles:.0f} mi, {r.total_hours:.1f} h driving{extra}")
         findings = check.check_trip(t, routes)
         for f in findings:
             print(f)

@@ -43,11 +43,14 @@
   S.routeDay = async (day) => {
     const pts = day.stops.filter(s => s.lat !== "" && s.lat != null && s.lon !== "" && s.lon != null);
     if (pts.length !== day.stops.length || pts.length < 2) throw new Error("every stop needs coordinates");
-    const coords = pts.map(s => `${(+s.lon).toFixed(5)},${(+s.lat).toFixed(5)}`).join(";");
+    const way = RT.routePoints(pts), coords = way.map(s => `${(+s.lon).toFixed(5)},${(+s.lat).toFixed(5)}`).join(";");
     const d = await getJSON(`${S.osrmBase()}/route/v1/driving/${coords}?overview=full&geometries=geojson`, {}, 30000);
     if (d.code !== "Ok") throw new Error(d.code || "routing failed");
     const rt = d.routes[0];
-    return { legs: rt.legs.map(l => ({ seconds: l.duration, meters: l.distance })), geometry: rt.geometry.coordinates };
+    // The drive past a stop's detour points is one leg: one leg for each stop after the first.
+    const legs = []; let sum = { seconds: 0, meters: 0 };
+    rt.legs.forEach((l, i) => { sum = { seconds: sum.seconds + l.duration, meters: sum.meters + l.distance }; if (!(way[i + 1] || {}).detour) { legs.push(sum); sum = { seconds: 0, meters: 0 }; } });
+    return { legs, geometry: rt.geometry.coordinates };
   };
 
   /* The drive from a to b ([lat, lon]) in one request: hours, miles, and the route line as
@@ -199,8 +202,8 @@ Each day's first stop is where the day starts (home or last night's hotel); the 
     const r = profile.rules, n = trip.days.length;
     const slim = { name: trip.name, states: trip.states || [], days: trip.days.map(d => ({ date: d.date, title: d.title, stops: d.stops.map(s => ({ name: s.name, address: s.address, lat: s.lat, lon: s.lon, type: s.type, arrive: s.arrive, depart: s.depart, checkin: !!s.checkin, timed_entry: s.timed_entry || "", minutes: s.minutes || 0, notes: s.notes })) })) };
     const drives = trip.days.map((d, i) => { const rt = routes[d.date]; if (!rt || rt.legs.length !== d.stops.length - 1) return `Day ${i + 1} (${d.date}): not measured`;
-      const legs = rt.legs.map((l, k) => `${d.stops[k].name} to ${d.stops[k + 1].name} ${Math.round(l.seconds / 60)} min`).join("; ");
-      return `Day ${i + 1} (${d.date}): ${legs}; total ${(rt.legs.reduce((a, l) => a + l.seconds, 0) / 3600).toFixed(1)} h`; }).join("\n");
+      const legs = rt.legs.map((l, k) => `${d.stops[k].name} to ${d.stops[k + 1].name} ${Math.round(RT.withCushion(l.seconds, r) / 60)} min`).join("; ");
+      return `Day ${i + 1} (${d.date}): ${legs}; total ${(RT.withCushion(rt.legs.reduce((a, l) => a + l.seconds, 0), r) / 3600).toFixed(1)} h`; }).join("\n");
     const probs = findings.filter(f => f.level !== "INFO").slice(0, 40).map(f => `${f.level} ${f.day} ${f.check}: ${f.msg}`).join("\n") || "none";
     const sys = "You repair road-trip itineraries so they meet the planner's rules. Return ONLY JSON, no prose. Never invent hours, prices, or closures; put anything unverified in a stop's notes as 'UNVERIFIED'.";
     // Where the days start and end depends on the kind of trip: home for a drive, the
@@ -236,10 +239,10 @@ JSON shape: {"name": str, "states": [two-letter codes], "days": [{"date": "YYYY-
       const was = trip.days[i], stops = raw[i].map((s, k) => {
         // The same place (name and location) keeps everything the traveler had: address,
         // booking link, timed entry, notes, check-in, and its own marks. Only its times
-        // change. A place moved to another day is no longer marked booked, and a second
+        // change. A place moved to another day is no longer marked booked or confirmed, and a second
         // visit is a copy with an id and a booking of its own.
         const pair = pairs[i][k], prev = pair ? JSON.parse(JSON.stringify(pair)) : (x => x && RT.copyStop(x))(all.find(x => stopKey(x) === stopKey(s)));
-        if (pair && !was.stops.includes(pair)) delete prev.booked;
+        if (pair && !was.stops.includes(pair)) { delete prev.booked; RT.uncheckStop(prev); }
         if (prev) return { ...prev, arrive: s.arrive, depart: s.depart, checkin: s.checkin == null ? !!prev.checkin : s.checkin, minutes: s.minutes || prev.minutes || 0 };
         return RT.mkStop(s.name, s.address, s.lat, s.lon, { ...s, ai: !isHome(s, profile), aiBy: by }); });
       const same = stops.length === was.stops.length && stops.every((s, k) => stopKey(s) === stopKey(was.stops[k]));

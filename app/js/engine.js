@@ -19,14 +19,28 @@
   // ---------- default profile ----------
   RT.defaultProfile = () => ({
     traveler: "", home: { label: "", lat: null, lon: null, state: "" }, party: 2,
-    vehicle: { mpg: 25, heightIn: 0, fuelPrice: 3.25 },
-    rules: { maxDriveHours: 7, budgetCap: 1500, walkMiles: 5, nightsMin: 3, nightsMax: 7, checkinTarget: "15:00", checkinWindow: 60, ticketMargin: 30, arriveBeforeSunset: true, startTime: "08:30", stopsPerDay: 3, pace: "balanced" },
+    vehicle: { mpg: 25, heightIn: 0, fuelPrice: 3.25, rangeMiles: 0 },
+    rules: { maxDriveHours: 7, budgetCap: 1500, walkMiles: 5, nightsMin: 3, nightsMax: 7, checkinTarget: "15:00", checkinWindow: 60, ticketMargin: 30, arriveBeforeSunset: true, startTime: "08:30", stopsPerDay: 3, pace: "balanced", cushionPct: 0 },
     lodging: { brand: "Any", nightlyLow: 120, nightlyHigh: 180, freeBreakfast: true, comfort: "mid" },
     dining: { diet: "No restriction", upscaleDinners: 1, lunchCap: 30, foodPerDay: 55 },
-    interests: ["scenic", "parks", "food"], months: [], flyOk: false, visited: [], destState: "", destCity: "", destPlace: null, cruise: { on: false, portId: "", typed: "", place: null, date: "", arrive: "08:00", depart: "17:00", buffer: 30, line: "" }, aiKey: "", aiModel: "claude-sonnet-5-5",
+    interests: ["scenic", "parks", "food"], months: [], flyOk: false, visited: [], destState: "", destCity: "", destPlace: null, cruise: { on: false, portId: "", typed: "", place: null, date: "", arrive: "08:00", depart: "17:00", buffer: 30, line: "" },
+    // The Cruise Cost page. An empty box is "" (missing), never 0. route: routed drive miles
+    // and the home and ports they belong to; checks: a fare the traveler found, by kind.
+    cruiseCost: { line: "", startPort: "", endPort: "", date: "", nights: 7, fare: "", taxes: false, miles: "", milesBack: "", route: null, parkPerDay: "", gratuity: "", hotel: "", ports: [],
+      avoid: [], visitedPorts: [], limits: { shortNights: 4, short: 0, long: 0 }, checks: {} },
+    cruiseShortlist: [], // {id, name, line, startPort, endPort, date, nights, readings: [{date, fare, taxes}], and the costs saved with it}
+    aiKey: "", aiModel: "claude-sonnet-5-5",
     // Other AI providers: an empty model uses that provider's default in js/services.js.
     aiProvider: "anthropic", aiKeys: { openai: "", gemini: "", xai: "" }, aiModels: { openai: "", gemini: "", xai: "" }
   });
+
+  /* The traveler's cushion on routed drive times, a whole percent from 0 to 50, and a drive
+     in seconds with it added. Saved routes keep the router's own seconds, so the cushion is
+     added once, where a plan is timed or checked, and never to the miles. */
+  RT.cushion = rules => { const n = Math.floor(+(rules || {}).cushionPct + 0.5); return n > 0 ? Math.min(50, n) : 0; };
+  RT.withCushion = (sec, rules) => sec * (100 + RT.cushion(rules)) / 100;
+  // Miles on a full tank; 0 means not set.
+  RT.rangeMiles = profile => { const n = Math.round(+(profile.vehicle || {}).rangeMiles); return n > 0 ? Math.min(2000, n) : 0; };
 
   // ---------- presets ----------
   // A pace sets every driving and timing rule at once; a comfort level sets every
@@ -200,15 +214,31 @@
   const realDate = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T12:00:00Z")) && new Date(v + "T12:00:00Z").toISOString().slice(0, 10) === v;
   const BOOKING = { booked: v => v === true, book_by: realDate,
     cancel_by: v => typeof v === "string" && realDate(v.slice(0, 10)) && /^(T([01]\d|2[0-3]):[0-5]\d)?$/.test(v.slice(10)) };
-  // A copy of a stop is another event and another booking: a new id, and nothing booked yet.
-  RT.copyStop = s => { const c = JSON.parse(JSON.stringify(s)); Object.keys(BOOKING).forEach(k => delete c[k]); c.id = newId(); return c; };
-  /* Every stop gets an id of its own (trips saved before v0.8.7 have none), and booking
-     values a damaged file could hold are dropped. */
+  /* What the traveler records after checking a place: `status` (open or closed on that day),
+     `checked` (the date they looked), and `opens`, `closes`, `last_entry` (HH:MM) for that day.
+     Also `fuel` (true: they fill up there) and `via`: detour points ({name, lat, lon}) to pass,
+     in order, on the way to the stop. An AI answer never sets any of them. */
+  const clock = v => v === "" || (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v));
+  const CHECKED = { status: v => v === "open" || v === "closed", checked: realDate, opens: clock, closes: clock, last_entry: clock };
+  const viaPoint = v => !!v && typeof v === "object" && typeof v.name === "string" && [[v.lat, 90], [v.lon, 180]].every(([x, max]) => typeof x === "number" && Math.abs(x) <= max);
+  const OWN = { ...BOOKING, ...CHECKED, fuel: v => v === true, via: v => Array.isArray(v) && v.length > 0 && v.every(viaPoint) };
+  // A stop moved to another day keeps its place, but what was checked was for the old day.
+  RT.uncheckStop = s => { Object.keys(CHECKED).forEach(k => delete s[k]); return s; };
+  // A copy of a stop is another event and another visit: a new id, and nothing booked or checked yet.
+  RT.copyStop = s => { const c = JSON.parse(JSON.stringify(s)); Object.keys(OWN).forEach(k => delete c[k]); c.id = newId(); return c; };
+  /* Every stop gets an id of its own (trips saved before v0.8.7 have none), and
+     values of the traveler's own fields that a damaged file could hold are dropped. A day's
+     `road_notes` are {road, status: open or closed, source: a web address or "", checked: an
+     ISO time}. */
   RT.tidyStops = trip => { const seen = new Set();
+    trip.days.forEach(d => { if (!("road_notes" in d)) return;
+      d.road_notes = (Array.isArray(d.road_notes) ? d.road_notes : []).filter(n => n && typeof n === "object" && typeof n.road === "string" && n.road.trim() && CHECKED.status(n.status) && !isNaN(Date.parse(n.checked)))
+        .map(n => ({ road: n.road, status: n.status, source: /^https?:\/\//i.test(n.source || "") ? n.source : "", checked: n.checked }));
+      if (!d.road_notes.length) delete d.road_notes; });
     trip.days.forEach(d => d.stops.forEach(s => {
       if (typeof s.id !== "string" || !/^[A-Za-z0-9_-]{6,64}$/.test(s.id) || seen.has(s.id)) s.id = newId();
       seen.add(s.id);
-      Object.keys(BOOKING).forEach(k => { if (k in s && !BOOKING[k](s[k])) delete s[k]; });
+      Object.keys(OWN).forEach(k => { if (k in s && !OWN[k](s[k])) delete s[k]; });
     })); };
 
   // Order stops by nearest neighbor starting from a point.
@@ -269,7 +299,7 @@
     // opt.route: the routed drive from home ({hours, line: [[lat, lon], ...]}). Without it
     // the straight-line estimate decides the drive days, and overnights go on a straight line.
     const routed = opt.route && opt.route.hours > 0 ? opt.route : null;
-    const driveH = dest.fly ? 0 : routed ? routed.hours : estDriveHours([home.lat, home.lon], [base.lat, base.lon]);
+    const driveH = dest.fly ? 0 : routed ? RT.withCushion(routed.hours, r) : estDriveHours([home.lat, home.lon], [base.lat, base.lon]);
     const travelDays = dest.fly ? 0 : Math.max(1, Math.ceil(driveH / r.maxDriveHours));
     const line = routed && routed.line && routed.line.length > 1 ? routed.line : [[home.lat, home.lon], [base.lat, base.lon]];
     // An overnight on the way, at the share `f` of the drive from home: a point on the route
@@ -417,7 +447,7 @@
      traveler's picks. Returns the new stop. */
   // Re-time a day from estimated drive times (used until routed times arrive).
   RT.estimateDay = day => { const st = day.stops; if (st.length < 2 || !st.every(hasCoord)) return false;
-    return RT.retimeDay(day, { legs: st.slice(1).map((s, k) => ({ seconds: estDriveHours([+st[k].lat, +st[k].lon], [+s.lat, +s.lon]) * 3600 })) }); };
+    return RT.retimeDay(day, { legs: st.slice(1).map((s, k) => ({ seconds: estHours(st[k], s) * 3600 })) }); };
   RT.addPlace = (trip, di, c) => {
     const d = trip.days[di]; if (!d || d.stops.length < 1 || trip.cruise) return null;
     if (trip.days.some(x => x.stops.some(s => s.name === c.name))) return null; // already in the trip
@@ -575,7 +605,7 @@
   RT.scheduleTrip = (profile, catalog, trip, opt = {}) => {
     const seen = new Set(), places = [];
     trip.days.forEach(d => d.stops.forEach(s => {
-      if (/^home$/i.test(s.type || "") || /^home$/i.test(s.name || "") || s.type === "Hotel" || s.checkin || !hasCoord(s) || seen.has(s.name)) return;
+      if (/^home$/i.test(s.type || "") || /^home$/i.test(s.name || "") || s.type === "Hotel" || s.type === "Fuel" || s.checkin || !hasCoord(s) || seen.has(s.name)) return;
       seen.add(s.name); places.push(s);
     }));
     const own = catalog.find(d => d.id === trip.destId);
@@ -596,7 +626,9 @@
     // A place that stays keeps its id and the traveler's dates; a new day needs a new booking.
     const was = new Map(places.map(s => [s.name, s])), dayOf = (x, s) => x.days.find(d => d.stops.includes(s)).date;
     t.days.forEach(d => d.stops.forEach(s => { const o = was.get(s.name); if (!o) return; was.delete(s.name);
-      if (o.id) s.id = o.id; ["book_by", "cancel_by"].forEach(k => { if (o[k]) s[k] = o[k]; }); if (o.booked && dayOf(trip, o) === d.date) s.booked = true; }));
+      if (o.id) s.id = o.id; ["book_by", "cancel_by", "via", "fuel"].forEach(k => { if (o[k]) s[k] = o[k]; });
+      if (dayOf(trip, o) === d.date) ["booked", ...Object.keys(CHECKED)].forEach(k => { if (o[k]) s[k] = o[k]; }); }));
+    trip.days.forEach(d => { const x = t.days.find(y => y.date === d.date); if (x && d.road_notes) x.road_notes = d.road_notes; });
     t.name = `${trip.name} (scheduled by the app)`; t.fromAI = trip.aiBy || ""; t.aiMarked = true;
     return t;
   };
@@ -648,8 +680,8 @@
 
   /* Rebuild one day's times from routed legs: keep the first departure and each
      stop's time on site (its minutes, or its current arrive-to-depart span). */
-  RT.stopSig = day => day.stops.map(s => `${s.name}|${s.lat}|${s.lon}`).join(";");
-  RT.retimeDay = (day, route) => {
+  RT.stopSig = day => day.stops.map(s => `${s.name}|${s.lat}|${s.lon}${viaOf(s).map(v => `>${v.lat}|${v.lon}`).join("")}`).join(";");
+  RT.retimeDay = (day, route, rules) => { // rules carry the cushion; an estimate passes none
     if (!route || route.legs.length !== day.stops.length - 1) return false;
     const st = day.stops; let t = toMin(st[0].depart || "08:30");
     // Work out every time first; a day that would run past midnight keeps its times, and
@@ -658,7 +690,7 @@
     for (let k = 1; k < st.length; k++) {
       const s = st[k];
       const stay = s.minutes || (s.arrive && s.depart ? Math.max(0, toMin(s.depart) - toMin(s.arrive)) : 0);
-      t = Math.ceil((t + route.legs[k - 1].seconds / 60) / 5) * 5;
+      t = Math.ceil((t + RT.withCushion(route.legs[k - 1].seconds, rules) / 60) / 5) * 5;
       const arrive = t;
       if (k < st.length - 1) t += stay;
       next.push([arrive, k < st.length - 1 ? t : null]);
@@ -686,9 +718,21 @@
   RT.MAX_WAYPOINTS = 9;
   const hasXY = s => s.lat != null && s.lon != null && s.lat !== "" && s.lon !== "";
   const routable = stops => stops.filter(s => hasXY(s) || (s.address && !/^En route/.test(s.address)));
-  RT.splitLegs = (stops, max = RT.MAX_WAYPOINTS) => { const size = max + 2; if (stops.length <= size) return [stops]; const legs = []; let i = 0; while (i < stops.length - 1) { legs.push(stops.slice(i, i + size)); i += size - 1; } return legs; };
+  const viaOf = s => Array.isArray(s.via) ? s.via : [];
+  // Straight-line miles and estimated hours from one stop to the next, past its detour points.
+  const pathMi = (a, b) => { const p = [a, ...viaOf(b), b].map(x => [+x.lat, +x.lon]); return p.slice(1).reduce((n, x, i) => n + haversineMi(p[i], x), 0); };
+  const estHours = (a, b) => pathMi(a, b) * 1.2 / 58;
+  // The points a day's route passes, in order: each stop, with its detour points right before it.
+  RT.routePoints = stops => stops.flatMap((s, i) => i ? [...viaOf(s).map(v => ({ name: v.name, lat: v.lat, lon: v.lon, detour: true })), s] : [s]);
+  /* Parts of at most `max` waypoints, each starting where the last one ended. A part ends at
+     a stop, not at a detour point, unless a stop has more detour points than one part holds. */
+  RT.splitLegs = (stops, max = RT.MAX_WAYPOINTS) => {
+    const size = max + 2, legs = []; let i = 0;
+    while (stops.length - i > size) { let j = i + size - 1; while (j > i && stops[j].detour) j--; if (j === i) j = i + size - 1; legs.push(stops.slice(i, j + 1)); i = j; }
+    return [...legs, stops.slice(i)];
+  };
   RT.googleLink = stops => { const loc = s => s.address || `${s.lat},${s.lon}`; const L = stops.map(loc); let u = `https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=${encodeURIComponent(L[0])}&destination=${encodeURIComponent(L[L.length - 1])}`; if (L.length > 2) u += "&waypoints=" + encodeURIComponent(L.slice(1, -1).join("|")); return u + "&dir_action=navigate"; };
-  RT.dayLinks = day => { const st = routable(day.stops); return st.length < 2 ? [] : RT.splitLegs(st).map(RT.googleLink); };
+  RT.dayLinks = day => { const st = routable(day.stops); return st.length < 2 ? [] : RT.splitLegs(RT.routePoints(st)).map(RT.googleLink); };
   RT.wazeLink = s => hasXY(s) ? { url: `https://waze.com/ul?ll=${s.lat}%2C${s.lon}&navigate=yes`, search: false } : { url: `https://waze.com/ul?q=${encodeURIComponent(s.address)}&navigate=yes`, search: true };
   RT.allStops = trip => { const out = []; let n = 0; trip.days.forEach((d, i) => d.stops.forEach((s, j) => { if (i > 0 && j === 0) return; out.push({ n: ++n, day: d, s }); })); return out; };
 
@@ -749,8 +793,77 @@
   const isDST = d => { const y = d.getUTCFullYear(); const mar = new Date(Date.UTC(y, 2, 8)); const s = new Date(Date.UTC(y, 2, 8 + (7 - mar.getUTCDay()) % 7, 7)); const nov = new Date(Date.UTC(y, 10, 1)); const e = new Date(Date.UTC(y, 10, 1 + (7 - nov.getUTCDay()) % 7, 6)); return d >= s && d < e; };
 
   // ---------- plan checker ----------
-  RT.checkTrip = (trip, profile, routes = {}) => {
-    const r = profile.rules, out = [];
+  // A place the traveler visits, so its hours matter: not home, a hotel (a free day has only
+  // hotels), a fuel stop, the ship, or the point where the first day starts.
+  const isPlace = (s, si) => !/^(home|hotel|fuel|ship)$/i.test(s.type || "") && !/^home$/i.test(s.name || "") && !s.checkin && !/^En route/.test(s.address || "") && !(si === 0 && !(s.timed_entry || s.booking_url || s.arrive));
+  RT.isPlace = isPlace;
+  const tripPlaces = trip => trip.days.flatMap((d, i) => d.stops.filter((s, si) => isPlace(s, si) && !(i > 0 && si === 0 && s.address === trip.days[i - 1].stops.slice(-1)[0].address)));
+  // Checked in the 30 days before the trip, or during it.
+  RT.isFresh = (trip, s) => !!s.status && !!s.checked && s.checked >= addDays(trip.days[0].date, -30);
+  RT.confirmCount = trip => { const p = tripPlaces(trip); return { places: p.length, confirmed: p.filter(s => s.status === "open" && RT.isFresh(trip, s)).length }; };
+  /* The visit against the hours the traveler entered for that day. A closing time or last
+     entry before the opening time (or before 5 a.m. with none) is after midnight. */
+  const hoursProblem = s => {
+    if (!s.arrive) return null;
+    const a = toMin(s.arrive), d = Math.max(a, toMin(s.depart) ?? a), o = toMin(s.opens), from = o ?? 300, late = m => m != null && m <= from;
+    let c = toMin(s.closes), l = toMin(s.last_entry); const wraps = late(c); if (wraps) c += 1440; if (late(l) && (wraps || c == null)) l += 1440;
+    const out = [];
+    if (o != null && a < o) out.push(["hours", `arrive ${hm12(s.arrive)}, before it opens at ${hm12(s.opens)}`]);
+    else if (c != null && a >= c) out.push(["hours", `arrive ${hm12(s.arrive)}, after it closes at ${hm12(s.closes)}`]);
+    else if (c != null && d > c) out.push(["hours", `the visit runs to ${hm12(s.depart)}, but it closes at ${hm12(s.closes)}`]);
+    if (l != null && a > l) out.push(["last entry", `arrive ${hm12(s.arrive)}, after the last entry at ${hm12(s.last_entry)}`]);
+    return out;
+  };
+
+  // ---------- fuel range ----------
+  RT.isFuel = s => s.fuel === true || /^fuel$/i.test(s.type || "");
+  /* Miles between fill-ups over the whole trip, from a full tank at the start: routed miles,
+     or straight-line estimates (`est`) for a day without them. `hit` is the stop where a
+     stretch passes 85 percent of the range; `spot` is the point 80 percent of the range in. */
+  const fuelStretches = (trip, range, routes) => {
+    const all = [], fresh = () => ({ mi: 0, est: false, hit: null, spot: null }); let x = fresh();
+    trip.days.forEach((d, di) => { const st = d.stops, rt = routes[d.date], ok = rt && rt.legs.length === st.length - 1; let into = 0;
+      const total = ok ? rt.legs.reduce((n, l) => n + l.meters, 0) / 1609.344 : 0;
+      if (RT.isFuel(st[0]) && x.mi) { all.push(x); x = fresh(); }
+      for (let k = 1; k < st.length; k++) {
+        const known = hasXY(st[k - 1]) && hasXY(st[k]), mi = ok ? rt.legs[k - 1].meters / 1609.344 : known ? pathMi(st[k - 1], st[k]) * 1.2 : 0, need = range * 0.8 - x.mi;
+        if (!ok) x.est = true;
+        if (!x.spot && mi > 0 && need <= mi) x.spot = { di, si: k, day: total ? (into + need) / total : null, leg: need / mi };
+        x.mi += mi; into += mi;
+        if (!x.hit && x.mi > range * 0.85 + 1e-6) x.hit = { di, si: k };
+        if (RT.isFuel(st[k])) { all.push(x); x = fresh(); }
+      } });
+    return [...all, x].filter(s => s.hit);
+  };
+  // Where a fuel stop would clear a fuel range finding: {di, si, lat, lon}, or null.
+  RT.fuelPoint = (trip, f, profile, routes = {}) => {
+    const range = RT.rangeMiles(profile), x = range && fuelStretches(trip, range, routes).find(s => trip.days[s.hit.di].date === f.date && trip.days[s.hit.di].stops[s.hit.si].name === f.subject);
+    if (!x || !x.spot) return null;
+    const { di, si, day, leg } = x.spot, d = trip.days[di], a = d.stops[si - 1], b = d.stops[si], line = ((routes[d.date] || {}).geometry || []).map(([lon, lat]) => [lat, lon]);
+    const p = day != null && line.length > 1 ? RT.pointAlong(line, day) : hasXY(a) && hasXY(b) ? RT.pointAlong([a, ...viaOf(b), b].map(v => [+v.lat, +v.lon]), leg) : null;
+    return p && { di, si, lat: +p[0].toFixed(5), lon: +p[1].toFixed(5) };
+  };
+  RT.addFuelStop = (trip, at, town) => {
+    const s = mkStop("Fuel stop", town || `${at.lat},${at.lon}`, at.lat, at.lon, { type: "Fuel", minutes: 10, notes: "A planned point, not a checked gas station: pick a station near here." });
+    trip.days[at.di].stops.splice(at.si, 0, s); RT.estimateDay(trip.days[at.di]); return s;
+  };
+
+  // Findings for each day come first, then the ones that need the whole trip.
+  RT.checkTrip = (trip, profile, routes = {}, now = new Date()) => checkDays(trip, profile, routes, now).concat(checkWhole(trip, profile, routes, now));
+  const checkWhole = (trip, profile, routes, now) => {
+    const out = [], add = (day, check, msg, subject = "") => out.push({ level: "WARN", day: dayLabel(day.date), date: day.date, check, msg, subject });
+    if (!trip.days.length) return out;
+    /* One line for every place not confirmed yet, from four weeks before the trip. Before
+       that the count at the top of the plan is enough: a new draft is not a problem. */
+    const today = localISO(now), first = trip.days[0], places = tripPlaces(trip), left = places.filter(s => !RT.isFresh(trip, s)).length;
+    if (left && daysTo(today, first.date) <= 28 && today <= trip.days[trip.days.length - 1].date) add(first, "confirm", `${left} of ${places.length} places not confirmed in the 30 days before the trip: check each one's page, then tap Confirm open`);
+    const range = trip.cruise ? 0 : RT.rangeMiles(profile);
+    if (range) fuelStretches(trip, range, routes).forEach(x => { const d = trip.days[x.hit.di], s = d.stops[x.hit.si];
+      add(d, "fuel range", `${x.est ? "about " : ""}${Math.round(x.mi)} mi without a fuel stop, past 85 percent of your ${range} mi range on the way to ${s.name}`, s.name); });
+    return out;
+  };
+  const checkDays = (trip, profile, routes, now) => {
+    const r = profile.rules, out = [], cushion = RT.cushion(r), withC = cushion ? ` with your ${cushion}% cushion` : "";
     // Each finding names its day (date) and the stop it is about (subject), so a fix or an
     // override can find it again.
     const add = (level, day, check, msg, subject = "") => out.push({ level, day: dayLabel(day.date), date: day.date, check, msg, subject });
@@ -762,12 +875,12 @@
       for (let k = 1; k < st.length; k++) { const a = st[k - 1], b = st[k]; if (a.depart && b.arrive && toMin(b.arrive) < toMin(a.depart)) add("ERROR", day, "order", `${b.name} arrival ${hm12(b.arrive)} is before leaving ${a.name} at ${hm12(a.depart)}`, b.name); }
       const route = routes[day.date];
       if (route && route.legs.length === st.length - 1) {
-        route.legs.forEach((leg, k) => { const a = st[k], b = st[k + 1]; if (a.depart && b.arrive) { const gap = toMin(b.arrive) - toMin(a.depart), need = leg.seconds / 60; if (gap + 10 < need) add("ERROR", day, "travel", `${a.name} to ${b.name} needs about ${Math.round(need)} min of driving; the plan allows ${gap} min`, b.name); } });
-        const h = route.legs.reduce((x, l) => x + l.seconds, 0) / 3600, mi = route.legs.reduce((x, l) => x + l.meters, 0) / 1609.344;
-        if (h > r.maxDriveHours) add("ERROR", day, "drive cap", `${h.toFixed(1)} h routed driving exceeds the ${r.maxDriveHours} h cap (${Math.round(mi)} mi)`);
-        else if (h > r.maxDriveHours - 0.5) add("WARN", day, "drive cap", `${h.toFixed(1)} h is within 30 min of the cap; routing has no traffic data`);
+        route.legs.forEach((leg, k) => { const a = st[k], b = st[k + 1]; if (a.depart && b.arrive) { const gap = toMin(b.arrive) - toMin(a.depart), need = RT.withCushion(leg.seconds, r) / 60; if (gap + 10 < need) add("ERROR", day, "travel", `${a.name} to ${b.name} needs about ${Math.round(need)} min of driving${withC}; the plan allows ${gap} min`, b.name); } });
+        const h = RT.withCushion(route.legs.reduce((x, l) => x + l.seconds, 0), r) / 3600, mi = route.legs.reduce((x, l) => x + l.meters, 0) / 1609.344;
+        if (h > r.maxDriveHours) add("ERROR", day, "drive cap", `${h.toFixed(1)} h routed driving${withC} exceeds the ${r.maxDriveHours} h cap (${Math.round(mi)} mi)`);
+        else if (h > r.maxDriveHours - 0.5) add("WARN", day, "drive cap", `${h.toFixed(1)} h${withC} is within 30 min of the cap; routing has no traffic data`);
       } else if (!route) {
-        let est = 0; for (let k = 1; k < st.length; k++) { const a = st[k - 1], b = st[k]; if (hasXY(a) && hasXY(b)) est += estDriveHours([+a.lat, +a.lon], [+b.lat, +b.lon]); }
+        let est = 0; for (let k = 1; k < st.length; k++) { const a = st[k - 1], b = st[k]; if (hasXY(a) && hasXY(b)) est += estHours(a, b); }
         if (est > r.maxDriveHours) add("WARN", day, "drive cap", `about ${est.toFixed(1)} h estimated driving; tap Check drive times for routed times`);
       }
       st.forEach(s => { if (s.checkin && s.arrive) { const diff = toMin(s.arrive) - toMin(r.checkinTarget); if (Math.abs(diff) > r.checkinWindow) add("WARN", day, "check-in", `${s.name} check-in ${hm12(s.arrive)} is ${Math.abs(diff)} min ${diff > 0 ? "after" : "before"} the ${hm12(r.checkinTarget)} target`, s.name); } });
@@ -775,7 +888,15 @@
       st.forEach(s => { if (s.timed_entry && s.arrive && toMin(s.arrive) > toMin(s.timed_entry) - r.ticketMargin) add("WARN", day, "tickets", `${s.name}: arrive ${hm12(s.arrive)} leaves less than ${r.ticketMargin} min before the ${hm12(s.timed_entry)} entry`, s.name); });
       if (r.arriveBeforeSunset) { const t = st.find(s => s.checkin) || st[st.length - 1]; if (t && t.arrive && hasXY(t)) { const ss = RT.sunsetLocal(day.date, +t.lat, +t.lon); if (ss) { const loc = RT.localHM(ss, RT.tzAt(day, t), +t.lon); if (toMin(t.arrive) > toMin(loc)) add("WARN", day, "sunset", `arrive ${t.name} ${hm12(t.arrive)} after sunset (about ${hm12(loc)})`, t.name); } } }
       if (i > 0) { const pe = trip.days[i - 1].stops.slice(-1)[0], s0 = st[0]; if (String(pe.address || "").trim().toLowerCase() !== String(s0.address || "").trim().toLowerCase()) add("WARN", day, "continuity", `day starts at ${s0.name}, but the previous day ended at ${pe.name}`, s0.name); }
-      if (st.length - 2 > RT.MAX_WAYPOINTS) add("INFO", day, "links", `${st.length - 2} waypoints; the Google Maps link splits into legs (app limit ${RT.MAX_WAYPOINTS})`);
+      st.forEach((s, si) => { if (!isPlace(s, si)) return;
+        if (s.status === "closed") { add("ERROR", day, "closed", `${s.name} is marked closed that day: remove it or pick another place`, s.name); return; }
+        (hoursProblem(s) || []).forEach(([check, msg]) => add("WARN", day, check, `${s.name}: ${msg}`, s.name)); });
+      (day.road_notes || []).forEach(n => {
+        if (n.status === "closed" && !st.some((s, k) => k && viaOf(s).length)) add("WARN", day, "road closed", `${n.road} is marked closed and the day has no detour point`, n.road);
+        const old = (now - Date.parse(n.checked)) / 36e5;
+        if (old > 12 && localISO(now) === day.date) add("WARN", day, "road check", `${n.road}: last checked ${Math.floor(old)} hours ago; check it again before you drive`, n.road); });
+      const way = RT.routePoints(st).length - 2;
+      if (way > RT.MAX_WAYPOINTS) add("INFO", day, "links", `${way} waypoints; the Google Maps link splits into legs (app limit ${RT.MAX_WAYPOINTS})`);
       st.forEach(s => { if (!hasXY(s)) add("INFO", day, "links", `${s.name} has no coordinates; Waze opens an address search`, s.name); });
       st.forEach(s => { if (/^En route/.test(s.address || "")) add("WARN", day, "lodging", `choose an overnight town for "${s.name}"`, s.name); });
     });
@@ -801,6 +922,7 @@
     // A cruise port day is fixed by the ship's times, so the app never moves it.
     if (trip.cruise) return "";
     if (f.check === "lodging") { const s = day.stops.find(x => x.name === f.subject); return s && hasXY(s) ? "Name the town" : ""; }
+    if (f.check === "fuel range") return RT.fuelPoint(trip, f, profile, routes) ? "Add a fuel stop near that point" : "";
     const label = { "check-in": `Shift the day to check in at ${hm12(r.checkinTarget)}`, sunset: "Leave earlier", order: "Re-time this day", travel: "Re-time this day", continuity: "Start where the last day ended" }[f.check];
     if (!label) return "";
     // The trial copies only the day a fix changes; a fix never changes another day.
@@ -819,7 +941,7 @@
     const r = profile.rules, day = trip.days.find(d => d.date === f.date); if (!day || trip.cruise) return false;
     const i = trip.days.indexOf(day), key = RT.findingKey(f), rank = RANK[f.level] ?? 1;
     // Only this day and the day before it can change this day's findings.
-    const found = () => RT.checkTrip({ ...trip, days: trip.days.slice(Math.max(0, i - 1), i + 1) }, profile, routes).filter(x => x.date === day.date && x.level !== "INFO");
+    const found = () => checkDays({ ...trip, days: trip.days.slice(Math.max(0, i - 1), i + 1) }, profile, routes, new Date()).filter(x => x.date === day.date && x.level !== "INFO");
     const before = new Set(found().map(RT.findingKey)), saved = JSON.stringify(day);
     if (!before.has(key)) return false; // already gone
     const restore = () => { const back = JSON.parse(saved); Object.keys(day).forEach(k => delete day[k]); Object.assign(day, back); };
@@ -847,7 +969,7 @@
       if (shift >= 0) return false;
       shiftDay(st, shift); st[0].notes = `Leaving at ${hm12(st[0].depart)} to arrive before sunset (about ${hm12(fromMin(sun))}).`; return true;
     });
-    if (f.check === "order" || f.check === "travel") return attempt(() => routes[day.date] ? RT.retimeDay(day, routes[day.date]) : RT.estimateDay(day));
+    if (f.check === "order" || f.check === "travel") return attempt(() => routes[day.date] ? RT.retimeDay(day, routes[day.date], r) : RT.estimateDay(day));
     if (f.check === "continuity") return i > 0 && attempt(() => {
       // The day starts where the last one ended. A start point is replaced; a place to see
       // stays, right after the new start.
@@ -908,7 +1030,7 @@
   // ---------- budget ----------
   RT.budget = (trip, profile, routes = {}) => {
     let miles = 0, routed = true;
-    trip.days.forEach(d => { const r = routes[d.date]; if (r) miles += r.legs.reduce((x, l) => x + l.meters, 0) / 1609.344; else { routed = false; for (let k = 1; k < d.stops.length; k++) { const a = d.stops[k - 1], b = d.stops[k]; if (hasXY(a) && hasXY(b)) miles += haversineMi([+a.lat, +a.lon], [+b.lat, +b.lon]) * 1.25; } } });
+    trip.days.forEach(d => { const r = routes[d.date]; if (r) miles += r.legs.reduce((x, l) => x + l.meters, 0) / 1609.344; else { routed = false; for (let k = 1; k < d.stops.length; k++) { const a = d.stops[k - 1], b = d.stops[k]; if (hasXY(a) && hasXY(b)) miles += pathMi(a, b) * 1.25; } } });
     const nights = Math.max(0, trip.days.length - 1), v = profile.vehicle, L = profile.lodging, D = profile.dining;
     const fuel = miles / Math.max(1, v.mpg) * v.fuelPrice;
     const lodging = [nights * L.nightlyLow, nights * L.nightlyHigh];
@@ -1110,6 +1232,94 @@
     return { id: "typed", name: label, region: "Your port", country: "", cc, tender: "unknown", left: RT.LEFT_DRIVING.has(cc), address: label, lat: at[0], lon: at[1], stops };
   };
 
+  // ---------- cruise cost ----------
+  /* Cruise cost rules. Numbers come from app/data/cruise-costs.js. A cost with no sourced
+     number comes back in `missing`, never as 0. No network. */
+  RT.has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // A number the traveler typed (0 is a price), or null for an empty box or text.
+  RT.typedNum = v => (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) && Number.isFinite(+v) && +v >= 0 ? +v : null;
+  // A rate the traveler typed always wins over the table.
+  RT.cruiseGratuity = (costs, o) => { const own = RT.typedNum(o.gratuity); return own != null ? { rate: own } : RT.has(costs.gratuity, o.line) ? costs.gratuity[o.line] : null; };
+  /* Drive and park, or two one-way rental cars: the cheaper way, with the other amount. When
+     the two ports differ the vehicle cannot wait at the pier, so only rentals are left. */
+  RT.cruiseGround = (costs, o) => {
+    const { startPort, endPort, nights, line, milesOut, milesBack, mpg, gas } = o, own = RT.typedNum(o.parkPerDay);
+    const p = own != null ? { perDay: own } : costs.ports[startPort], r = costs.rental, way = m => r.perDay * r.days + r.dropFee + m / r.mpg * gas + costs.tollsPerWay;
+    if (!Number.isFinite(milesOut) || !Number.isFinite(milesBack)) return null;
+    const rental = way(milesOut) + way(milesBack);
+    if (!p || startPort !== endPort) return { method: "rental", amount: rental, other: null };
+    const rate = (p.byLine || {})[line] || p.perDay, days = nights + 1; // arrival and departure days both count
+    const park = (milesOut + milesBack) / mpg * gas + 2 * costs.tollsPerWay + rate * days + (p.flatFee || 0);
+    return park <= rental ? { method: "park", amount: park, days, rate, other: rental } : { method: "rental", amount: rental, days, rate, other: park };
+  };
+  RT.cruiseTotal = (costs, o) => {
+    const g = RT.cruiseGratuity(costs, o), way = RT.cruiseGround(costs, o), missing = [], own = RT.typedNum(o.hotel);
+    if (!(o.fare > 0)) missing.push("the cruise fare");
+    if (!g) missing.push("a gratuity rate for this line");
+    if (!way) missing.push("the drive to the port");
+    const gratuities = g ? g.rate * o.nights * o.party : 0, hotel = own != null ? own : costs.hotelNight;
+    const total = (o.fare > 0 ? o.fare : 0) + gratuities + (way ? way.amount : 0) + hotel;
+    return { total, perNight: total / o.nights, gratuities, rate: g ? g.rate : null, included: !!(g && g.included), ground: way, hotel, missing };
+  };
+  // The limit is for the fare, not the all-in total. 0 means no limit.
+  RT.cruiseFareCap = (limits, nights) => nights <= limits.shortNights ? limits.short : limits.long;
+  RT.cruiseOverLimit = (limits, nights, fare) => { const cap = RT.cruiseFareCap(limits, nights); return cap > 0 && Math.round(fare) > cap ? Math.round(fare) - cap : 0; };
+  RT.cruiseAvoided = (avoid, ports) => ports.filter(p => avoid.includes(p));
+  /* Federal holidays as observed Monday through Friday (5 U.S.C. 6103): a Saturday holiday
+     moves to Friday, and a Sunday holiday to Monday (Executive Order 11582). */
+  RT.federalHolidays = y => {
+    const iso = d => d.toISOString().slice(0, 10), at = (Y, m, d) => new Date(Date.UTC(Y, m - 1, d));
+    const nth = (m, wd, n) => at(y, m, 1 + (wd - at(y, m, 1).getUTCDay() + 7) % 7 + 7 * (n - 1));
+    const lastMon = at(y, 5, 31 - (at(y, 5, 31).getUTCDay() + 6) % 7);
+    const fixed = [[y, 1, 1], [y, 6, 19], [y, 7, 4], [y, 11, 11], [y, 12, 25], [y + 1, 1, 1]].map(a => {
+      const d = at(...a), w = d.getUTCDay(); d.setUTCDate(d.getUTCDate() + (w === 6 ? -1 : w === 0 ? 1 : 0)); return d; });
+    return new Set([nth(1, 1, 3), nth(2, 1, 3), lastMon, nth(9, 1, 1), nth(10, 1, 2), nth(11, 4, 4), ...fixed].map(iso).filter(x => x.startsWith(y + "-")));
+  };
+  // Work days from the departure date through the return date, both included.
+  RT.leaveDays = (start, nights) => {
+    let n = 0; const d = new Date(start + "T00:00:00Z");
+    for (let i = 0; i <= nights; i++, d.setUTCDate(d.getUTCDate() + 1)) {
+      const w = d.getUTCDay(); if (w && w < 6 && !RT.federalHolidays(d.getUTCFullYear()).has(d.toISOString().slice(0, 10))) n++;
+    }
+    return n;
+  };
+  /* readings: [{date, fare, taxes: true|false}], oldest first. The last fare against the
+     lowest earlier one on the same tax basis, or null when it is not lower. */
+  RT.fareDrop = readings => {
+    const last = readings[readings.length - 1]; if (!last) return null;
+    const before = readings.slice(0, -1).filter(r => r.taxes === last.taxes).map(r => r.fare);
+    if (!before.length) return null;
+    const low = Math.min(...before); return last.fare < low ? { amount: low - last.fare, from: low, to: last.fare } : null;
+  };
+  RT.newSailing = o => ({ id: newId(), ...o });
+  /* The cruise fields of a loaded profile: anything an older version did not save gets its
+     default, and a value a damaged file could hold is dropped. */
+  RT.tidyCruiseCost = (profile, costs, ports) => {
+    const d = RT.defaultProfile().cruiseCost, obj = v => v && typeof v === "object" && !Array.isArray(v) ? v : {}, src = obj(profile.cruiseCost);
+    const known = new Set(ports.map(p => p.id)), port = v => known.has(v) ? v : "", list = v => Array.isArray(v) ? [...new Set(v.filter(x => known.has(x)))] : [];
+    const line = v => typeof v === "string" && RT.has(costs.gratuity, v) ? v : "", text = v => RT.typedNum(v) == null ? "" : String(v), date = v => realDate(v) ? v : "";
+    const nights = v => { const n = RT.typedNum(v); return Number.isInteger(n) && n >= 1 && n <= 180 ? n : null; };
+    const num = v => typeof v === "number" ? RT.typedNum(v) : null;
+    const lim = obj(src.limits), r = obj(src.route), ck = obj(src.checks);
+    const c = profile.cruiseCost = { ...d, line: line(src.line), startPort: port(src.startPort), endPort: port(src.endPort), date: date(src.date), nights: nights(src.nights) || d.nights, taxes: src.taxes === true,
+      ports: list(src.ports), avoid: list(src.avoid), visitedPorts: list(src.visitedPorts), checks: {} };
+    ["fare", "miles", "milesBack", "parkPerDay", "gratuity", "hotel"].forEach(k => { c[k] = text(src[k]); });
+    c.limits = Object.fromEntries(Object.keys(d.limits).map(k => [k, RT.typedNum(lim[k]) ?? d.limits[k]]));
+    RT.FARE_CHECKS.forEach(([k]) => { if (text(ck[k])) c.checks[k] = text(ck[k]); });
+    if (typeof r.key === "string" && num(r.out) != null && num(r.back) != null) c.route = { key: r.key, out: r.out, back: r.back };
+    const ids = new Set();
+    profile.cruiseShortlist = (Array.isArray(profile.cruiseShortlist) ? profile.cruiseShortlist : []).map(x => {
+      const s = obj(x), readings = (Array.isArray(s.readings) ? s.readings : []).map(obj).filter(q => num(q.fare) > 0).map(q => ({ date: date(q.date), fare: q.fare, taxes: q.taxes === true }));
+      const n = nights(s.nights); if (!n || !readings.length) return null;
+      const id = typeof s.id === "string" && /^[a-f0-9]{6,64}$/.test(s.id) && !ids.has(s.id) ? s.id : newId(); ids.add(id);
+      return { id, name: typeof s.name === "string" ? s.name : "", line: line(s.line), startPort: port(s.startPort), endPort: port(s.endPort), date: date(s.date), nights: n, readings,
+        ports: list(s.ports), milesOut: num(s.milesOut), milesBack: num(s.milesBack), parkPerDay: text(s.parkPerDay), gratuity: text(s.gratuity), hotel: text(s.hotel) };
+    }).filter(Boolean);
+  };
+  // Fares worth asking the line about. The app cannot tell who qualifies.
+  RT.FARE_CHECKS = [["resident", "Resident fare", "Some lines have fares for residents of certain states."], ["military", "Military fare", "Some lines have fares for service members, veterans, or retirees."],
+    ["loyalty", "Loyalty member fare", "Sign in with the line's loyalty number to see member offers."], ["solo", "Solo cabin", "One traveler: compare a solo cabin with a full fare for two."], ["oceanview", "Oceanview cabin", "Sometimes priced close to an inside cabin."]];
+
   // ---------- exports ----------
   const esc = x => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   RT.esc = esc;
@@ -1158,5 +1368,5 @@
     const pts = d.stops.filter(hasXY).map(s => `<Placemark><name>${esc(s.name + aiMark(s))}</name><description>${esc(s.address)}</description><Point><coordinates>${s.lon},${s.lat},0</coordinates></Point></Placemark>`).join("");
     return `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(title)}</name><Style id="route"><LineStyle><color>ffe8731a</color><width>5</width></LineStyle></Style>${line}${pts}</Document></kml>`;
   };
-  RT.tripJson = (trip, profile) => JSON.stringify({ format: "road-trip-planner/1", trip, rules: profile.rules }, null, 2);
+  RT.tripJson = (trip, profile) => JSON.stringify({ format: "road-trip-planner/1", trip, rules: profile.rules, vehicle: { rangeMiles: RT.rangeMiles(profile) } }, null, 2);
 })();
