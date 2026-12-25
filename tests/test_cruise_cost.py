@@ -529,9 +529,12 @@ def test_no_sideways_scroll_and_no_overlap(new_page, name):
     assert bad == []
 
 
-@pytest.mark.parametrize("width", [1280, 1366])
-def test_a_tenth_tab_keeps_one_row_on_a_laptop(page, width):
+@pytest.mark.parametrize("font", ["", "DejaVu Sans"])  # the app's own list, then the wide font of a plain Linux computer
+@pytest.mark.parametrize("width", [1280, 1366, 1440])
+def test_a_tenth_tab_keeps_one_row_on_a_laptop(page, width, font):
     page.set_viewport_size({"width": width, "height": 800})
+    if font:
+        page.add_style_tag(content=f":root {{ --display: '{font}' !important; }}")
     assert page.evaluate("new Set([...document.querySelectorAll('#tabs button')].map(b => b.offsetTop + b.offsetHeight / 2).map(Math.round)).size") == 1
 
 
