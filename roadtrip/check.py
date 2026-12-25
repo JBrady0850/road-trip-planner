@@ -6,6 +6,7 @@ Checks, per day:
   drive cap  routed driving stays under rules.max_drive_hours (needs routes)
   check-in   hotel check-ins land near rules.checkin_target
   tickets    arrival leaves rules.ticket_margin_minutes before a timed entry
+  booking    a timed entry is booked or has a book-by date
   sunset     the check-in or final arrival happens before local sunset
   continuity each day starts where the previous day ended
   links      days over 9 waypoints split; stops without coordinates use Waze search
@@ -91,6 +92,11 @@ def check_trip(trip: Trip, routes: dict | None = None) -> list[Finding]:
             if s.timed_entry and s.arrive and _dt(day, s.arrive) > _dt(day, s.timed_entry) - margin:
                 out.append(Finding("WARN", lbl, "tickets",
                                    f"{s.name}: arrive {_hm(s.arrive)} leaves less than {r['ticket_margin_minutes']} min before the {_hm(s.timed_entry)} entry"))
+
+        # booking
+        for s in stops:
+            if s.timed_entry and not s.booked and not s.book_by:
+                out.append(Finding("WARN", lbl, "booking", f"{s.name}: the {_hm(s.timed_entry)} entry is not booked and has no book-by date"))
 
         # sunset
         if r["arrive_before_sunset"]:

@@ -92,6 +92,7 @@ def main():
             page.wait_for_selector("text=No active alerts")
             shot("05-weather-roads")
             page.click("#tabs [data-tab=budget]")
+            page.check(".booklist li:first-child .bookbox")
             shot("06-budget-booking")
             page.click("#tabs [data-tab=tracker]")
             shot("07-tracker")

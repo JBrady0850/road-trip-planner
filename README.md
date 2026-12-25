@@ -85,7 +85,7 @@ Screenshots use a sample traveler from Knoxville, TN; weather shown is sample da
 |---|---|
 | **1. Three questions.** Where you start (type it or tap Use my location), when and where (a state, plus a city if you know it), and what you enjoy, in four groups. Pace and comfort presets fill in everything else. ![Interview](docs/images/01-interview.png) | **2. Ranked trips.** Best match first, with plain-word fit, the reasons, and each city's places ordered by your interests. Pick a state to rank only its cities. ![Destinations](docs/images/02-destinations.png) |
 | **3. Trip, built and checked in one tap.** Stops are one line each; tap Edit to change one. Free days offer nearby day trips. ![Trip and plan check](docs/images/03-trip-check.png) | **4. Navigate.** Google Maps routes per day, Waze links per stop, calendar, CSV, and KML downloads. ![Navigate](docs/images/04-navigate.png) |
-| **5. Weather and roads.** National Weather Service forecasts and alerts, plus official state road-condition pages. ![Weather and roads](docs/images/05-weather-roads.png) | **6. Budget and booking.** Estimate against your cap and a checklist with booking links. ![Budget and booking](docs/images/06-budget-booking.png) |
+| **5. Weather and roads.** National Weather Service forecasts and alerts, plus official state road-condition pages. ![Weather and roads](docs/images/05-weather-roads.png) | **6. Budget and booking.** Estimate against your cap and a checklist you can tick, with booking links and deadlines. ![Budget and booking](docs/images/06-budget-booking.png) |
 | **7. 50-state tracker.** Tap states visited; the current trip is outlined. ![50-state tracker](docs/images/07-tracker.png) | **8. Tablet.** The same app on an iPad or Android tablet, added to the home screen. ![Tablet](docs/images/08-tablet.png) |
 | **9. Give feedback.** Testers answer a few questions; one tap fills in the GitHub form, or saves the answers as a file. ![Feedback](docs/images/10-feedback.png) | **10. Know the town?** Type it in City; that trip comes first, and the rest of the state follows, ranked. ![City first](docs/images/11-city.png) |
 | **11. A day in port.** Pick the port and the ship's times; compare a cruise excursion, a private driver, and a rental car. ![Cruise Day](docs/images/12-cruise.png) | **12. Start from a port.** On step 1, Where to takes a cruise port; the port and the ship's times replace home and nights. ![Cruise port on the Plan step](docs/images/13-cruise-plan.png) |
@@ -187,7 +187,7 @@ works: upload the `app` folder as is.
    is rare in this app's catalog; the app has no data on crowds. Cruise port days do
    not offer the interview.
 6. **Plan checker** (runs by itself after every draft): times out of order, not enough time to drive between stops,
-   daily drive cap, a day that real drive times would run past midnight, check-in far
+   daily drive cap, a timed entry with no booking and no book-by date, a day that real drive times would run past midnight, check-in far
    from your target, timed-entry margin, arriving after sunset, days that do not start
    where the last one ended, and stops without coordinates. Each problem has buttons:
    **Fix** when the app can fix it by itself (shift the day to check in on time, leave
@@ -209,13 +209,20 @@ works: upload the `app` folder as is.
 8. **Navigate:** Google Maps links with every stop for each day (split automatically
    above the Google Maps app limit of 9 waypoints), Waze links for each stop (Waze
    takes one destination per link), a calendar file, My Maps CSV pins, and KML route
-   layers.
+   layers. Each stop has a permanent ID in the calendar file, so moving or adding stops
+   no longer changes the ID of the others when you download the file again. Delete by
+   hand the events of stops you removed, and any events you imported from version 0.8.6
+   or earlier.
 9. **Weather and roads:** live National Weather Service forecasts and active alerts
    for every stop, official FHWA road-condition pages for each state on the trip, and
    National Park Service alerts.
 10. **Budget and booking:** lodging, fuel, food, attractions, and contingency against
    your cap, plus a booking checklist with lodging search links (and fishing license
-   links when you fish). You book; the app never reserves or pays.
+   links when you fish). Tick each item when it is booked. Under **Dates**, set when to
+   book by and when free cancellation ends; the list runs by nearest date and marks
+   items **Overdue**, due within 7 days, or **Booked**. The calendar file carries a
+   reminder for each open date, and the plan check warns about a timed entry that is
+   not booked and has no book-by date. You book; the app never reserves or pays.
 11. **Cruise port days:** pick **Cruise port** in Where to on step 1, or open the
    **Cruise Day** tab, to plan one day in port. Pick a port from 192 in the
    Caribbean, Mexico, Central and South America, Canada and New England, Alaska,

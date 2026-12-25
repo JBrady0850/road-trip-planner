@@ -189,8 +189,27 @@
   // ---------- itinerary drafting ----------
   // `ai` is set only on stops the AI model wrote with the traveler's key; `aiBy` names
   // the provider and model.
-  const mkStop = (name, address, lat, lon, extra = {}) => ({ name, address, lat, lon, type: extra.type || "Stop", arrive: extra.arrive || "", depart: extra.depart || "", checkin: !!extra.checkin, timed_entry: extra.timed_entry || "", booking_url: extra.booking_url || "", notes: extra.notes || "", minutes: extra.minutes || 0, state: extra.state || "", ...(extra.ai ? { ai: true, ...(extra.aiBy ? { aiBy: extra.aiBy } : {}) } : {}) });
+  // `id` is random and permanent: the calendar file uses it as the event ID, so moving or
+  // adding stops never changes the ID of another stop.
+  const newId = () => { const b = new Uint8Array(12); try { crypto.getRandomValues(b); } catch (e) { b.forEach((x, i) => { b[i] = Math.random() * 256; }); } return [...b].map(x => x.toString(16).padStart(2, "0")).join(""); };
+  const mkStop = (name, address, lat, lon, extra = {}) => ({ id: newId(), name, address, lat, lon, type: extra.type || "Stop", arrive: extra.arrive || "", depart: extra.depart || "", checkin: !!extra.checkin, timed_entry: extra.timed_entry || "", booking_url: extra.booking_url || "", notes: extra.notes || "", minutes: extra.minutes || 0, state: extra.state || "", ...(extra.ai ? { ai: true, ...(extra.aiBy ? { aiBy: extra.aiBy } : {}) } : {}) });
   RT.mkStop = mkStop;
+  /* What the traveler records about a booking, all optional: `booked` (true), `book_by`
+     (YYYY-MM-DD), and `cancel_by` (YYYY-MM-DD, or YYYY-MM-DDTHH:MM). Only the traveler's
+     own taps and files set them, never an AI answer. */
+  const realDate = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T12:00:00Z")) && new Date(v + "T12:00:00Z").toISOString().slice(0, 10) === v;
+  const BOOKING = { booked: v => v === true, book_by: realDate,
+    cancel_by: v => typeof v === "string" && realDate(v.slice(0, 10)) && /^(T([01]\d|2[0-3]):[0-5]\d)?$/.test(v.slice(10)) };
+  // A copy of a stop is another event and another booking: a new id, and nothing booked yet.
+  RT.copyStop = s => { const c = JSON.parse(JSON.stringify(s)); Object.keys(BOOKING).forEach(k => delete c[k]); c.id = newId(); return c; };
+  /* Every stop gets an id of its own (trips saved before v0.8.7 have none), and booking
+     values a damaged file could hold are dropped. */
+  RT.tidyStops = trip => { const seen = new Set();
+    trip.days.forEach(d => d.stops.forEach(s => {
+      if (typeof s.id !== "string" || !/^[A-Za-z0-9_-]{6,64}$/.test(s.id) || seen.has(s.id)) s.id = newId();
+      seen.add(s.id);
+      Object.keys(BOOKING).forEach(k => { if (k in s && !BOOKING[k](s[k])) delete s[k]; });
+    })); };
 
   // Order stops by nearest neighbor starting from a point.
   const nearestOrder = (start, items) => { const left = items.slice(), out = []; let cur = start; while (left.length) { let bi = 0, bd = Infinity; left.forEach((s, i) => { const d = haversineMi(cur, [s[2], s[3]]); if (d < bd) { bd = d; bi = i; } }); const nx = left.splice(bi, 1)[0]; out.push(nx); cur = [nx[2], nx[3]]; } return out; };
@@ -574,6 +593,10 @@
     const placed = new Set(t.days.flatMap(d => d.stops.map(s => s.name)));
     const left = out.map(s => ({ name: s.name, why: `too far from ${dest.base[0]} for a day trip` })).concat(fit.filter(s => !placed.has(s.name)).map(s => ({ name: s.name, why: "did not fit in the days" })));
     if (left.length) t.leftOut = left;
+    // A place that stays keeps its id and the traveler's dates; a new day needs a new booking.
+    const was = new Map(places.map(s => [s.name, s])), dayOf = (x, s) => x.days.find(d => d.stops.includes(s)).date;
+    t.days.forEach(d => d.stops.forEach(s => { const o = was.get(s.name); if (!o) return; was.delete(s.name);
+      if (o.id) s.id = o.id; ["book_by", "cancel_by"].forEach(k => { if (o[k]) s[k] = o[k]; }); if (o.booked && dayOf(trip, o) === d.date) s.booked = true; }));
     t.name = `${trip.name} (scheduled by the app)`; t.fromAI = trip.aiBy || ""; t.aiMarked = true;
     return t;
   };
@@ -748,6 +771,7 @@
         if (est > r.maxDriveHours) add("WARN", day, "drive cap", `about ${est.toFixed(1)} h estimated driving; tap Check drive times for routed times`);
       }
       st.forEach(s => { if (s.checkin && s.arrive) { const diff = toMin(s.arrive) - toMin(r.checkinTarget); if (Math.abs(diff) > r.checkinWindow) add("WARN", day, "check-in", `${s.name} check-in ${hm12(s.arrive)} is ${Math.abs(diff)} min ${diff > 0 ? "after" : "before"} the ${hm12(r.checkinTarget)} target`, s.name); } });
+      st.forEach(s => { if (s.timed_entry && !s.booked && !s.book_by) add("WARN", day, "booking", `${s.name}: the ${hm12(s.timed_entry)} entry is not booked and has no book-by date`, s.name); });
       st.forEach(s => { if (s.timed_entry && s.arrive && toMin(s.arrive) > toMin(s.timed_entry) - r.ticketMargin) add("WARN", day, "tickets", `${s.name}: arrive ${hm12(s.arrive)} leaves less than ${r.ticketMargin} min before the ${hm12(s.timed_entry)} entry`, s.name); });
       if (r.arriveBeforeSunset) { const t = st.find(s => s.checkin) || st[st.length - 1]; if (t && t.arrive && hasXY(t)) { const ss = RT.sunsetLocal(day.date, +t.lat, +t.lon); if (ss) { const loc = RT.localHM(ss, RT.tzAt(day, t), +t.lon); if (toMin(t.arrive) > toMin(loc)) add("WARN", day, "sunset", `arrive ${t.name} ${hm12(t.arrive)} after sunset (about ${hm12(loc)})`, t.name); } } }
       if (i > 0) { const pe = trip.days[i - 1].stops.slice(-1)[0], s0 = st[0]; if (String(pe.address || "").trim().toLowerCase() !== String(s0.address || "").trim().toLowerCase()) add("WARN", day, "continuity", `day starts at ${s0.name}, but the previous day ended at ${pe.name}`, s0.name); }
@@ -828,7 +852,7 @@
       // The day starts where the last one ended. A start point is replaced; a place to see
       // stays, right after the new start.
       const st = day.stops, s0 = st[0], pe = trip.days[i - 1].stops.slice(-1)[0];
-      const start = { ...JSON.parse(JSON.stringify(pe)), arrive: "", depart: s0.depart || r.startTime, checkin: false, notes: "", timed_entry: "", minutes: 0 };
+      const start = { ...RT.copyStop(pe), arrive: "", depart: s0.depart || r.startTime, checkin: false, notes: "", timed_entry: "", minutes: 0 };
       if (startPoint(s0)) { st[0] = start; return true; }
       // Keep the place's times: leave the new start early enough to reach it.
       const at = s0.arrive ? toMin(s0.arrive) : s0.depart ? toMin(s0.depart) - (+s0.minutes || 0) : null;
@@ -838,6 +862,47 @@
       return true;
     });
     return false;
+  };
+
+  // ---------- booking deadlines ----------
+  const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const daysTo = (from, to) => Math.round((new Date(to + "T12:00:00Z") - new Date(from + "T12:00:00Z")) / 864e5);
+  /* A clock time at a place as a UTC instant, or null when the zone is missing or unknown.
+     The offset is read twice because it can differ on the two sides of a clock change. */
+  RT.localToUTC = (iso, hm, tz) => {
+    if (!tz) return null;
+    try {
+      const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+      const want = Date.parse(`${iso}T${hm.padStart(5, "0")}:00Z`);
+      const off = t => { const p = Object.fromEntries(f.formatToParts(new Date(t)).map(x => [x.type, +x.value])); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - t; };
+      return new Date(want - off(want - off(want)));
+    } catch (e) { return null; }
+  };
+  // The instant of a clock time; with no known zone, the zone of this device.
+  const instantAt = (iso, hm, tz) => RT.localToUTC(iso, hm, tz) || new Date(`${iso}T${hm.padStart(5, "0")}:00`);
+  /* The booking checklist, nearest open date first: each night's hotel, each timed entry,
+     each stop with a booking link, and any stop that has booking details. `state` is
+     overdue, soon (due within 7 days), open, or booked. A cancellation time that has
+     passed is left out (`cancel` is ""), since nothing can be done about it. */
+  RT.bookingItems = (trip, now = new Date()) => {
+    const today = localISO(now), out = [];
+    trip.days.forEach((d, di) => d.stops.forEach((s, si) => {
+      const hotel = (s.type === "Hotel" || s.checkin) && si === d.stops.length - 1, own = s.booked || s.book_by || s.cancel_by;
+      // A day starts where the last one ended: that stop is on the list already.
+      if (di > 0 && si === 0 && !own && !s.timed_entry && s.address === trip.days[di - 1].stops.slice(-1)[0].address) return;
+      if (!hotel && !s.timed_entry && !(s.booking_url && s.type !== "Hotel") && !own) return;
+      const booked = !!s.booked, by = booked ? "" : s.book_by || "", tz = RT.dayTZ(d), [cd, ct] = (s.cancel_by || "").split("T");
+      const cancel = cd && now <= instantAt(cd, ct || "23:59", tz) ? s.cancel_by : "";
+      const left = by ? daysTo(today, by) : null, cleft = cancel ? daysTo(today, cd) : null;
+      const count = n => n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`;
+      out.push({ type: hotel ? "hotel" : "ticket", d, s, di, si, tz, by, cancel,
+        state: booked ? "booked" : left == null ? "open" : left < 0 ? "overdue" : left <= 7 ? "soon" : "open",
+        label: booked ? "Booked" : left == null ? "" : left < 0 ? "Overdue" : left <= 7 ? `Due ${count(left)}` : "",
+        byText: by ? `Book by ${dayLabel(by)}.` : "",
+        cancelText: cancel ? `Free cancellation until ${dayLabel(cd)}${ct ? `, ${hm12(ct)}` : ""}${cleft <= 7 ? ` (${count(cleft)})` : ""}.` : "",
+        key: [by, cancel].filter(Boolean).sort()[0] || (booked ? "9999-2" : "9999-1") });
+    }));
+    return out.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   };
 
   // ---------- budget ----------
@@ -1060,16 +1125,31 @@
   RT.aiMark = aiMark;
   RT.stopListMd = trip => ["| # | Day | Time | Stop | Address |", "|---|---|---|---|---|", ...RT.allStops(trip).map(({ n, day, s }) => `| ${n} | ${dayLabel(day.date)} | ${hm12(s.arrive || s.depart)} | ${s.name}${aiMark(s)} | ${s.address} |`)].join("\n");
   RT.csv = trip => { const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`; return ["Name,Day,Time,Type,Address,Latitude,Longitude", ...RT.allStops(trip).map(({ n, day, s }) => [q(`${n}. ${s.name}${aiMark(s)}`), q(dayLabel(day.date)), q(hm12(s.arrive || s.depart)), q(s.type), q(s.address), s.lat ?? "", s.lon ?? ""].join(","))].join("\r\n"); };
-  RT.ics = (trip, tzGuess) => {
-    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
-    const icsEsc = x => String(x).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
-    const ev = RT.allStops(trip).filter(o => o.s.arrive).map(({ n, day, s }) => {
-      const tzid = day.tz || tzGuess;
-      const dt = t => `${day.date.replace(/-/g, "")}T${t.replace(":", "")}00`;
-      const start = `DTSTART${tzid ? `;TZID=${tzid}` : ""}:${dt(s.arrive)}`;
-      const end = `DTEND${tzid ? `;TZID=${tzid}` : ""}:${dt(s.depart && toMin(s.depart) >= toMin(s.arrive) ? s.depart : s.arrive)}`;
-      return ["BEGIN:VEVENT", `UID:${day.date}-${n}@road-trip-planner`, `DTSTAMP:${stamp}`, start, end, `SUMMARY:${icsEsc(s.name + aiMark(s))}`, `LOCATION:${icsEsc(s.address)}`, "END:VEVENT"].join("\r\n");
-    });
+  /* The calendar file: one event for each timed stop, then one with a reminder for each open
+     booking deadline (roadtrip/export.py writes the same events). Event IDs come from the
+     stops' permanent ids. SEQUENCE is the export time in seconds since 2020, so a later
+     file always outranks an earlier one, from either version of the app. Times are in UTC;
+     a day with no known time zone (a port abroad) keeps its local clock time. */
+  RT.ics = (trip, tzGuess, now = new Date()) => {
+    RT.tidyStops(trip);
+    const icsEsc = x => String(x ?? "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n|\r/g, "\\n");
+    const utc = d => d.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z", stamp = utc(now), seq = Math.floor((now - Date.UTC(2020, 0, 1)) / 1000);
+    const at = (iso, hm, tz) => { const u = RT.localToUTC(iso, hm, tz); return u ? utc(u) : `${iso.replace(/-/g, "")}T${hm.padStart(5, "0").replace(":", "")}00`; };
+    const event = (uid, start, end, what, s, alarm = []) => ["BEGIN:VEVENT", `UID:${uid}@road-trip-planner`, `DTSTAMP:${stamp}`, `LAST-MODIFIED:${stamp}`, `SEQUENCE:${seq}`,
+      `DTSTART:${start}`, `DTEND:${end}`, `SUMMARY:${icsEsc(what)}`, `LOCATION:${icsEsc(s.address)}`, ...alarm, "END:VEVENT"].join("\r\n");
+    const ev = RT.allStops(trip).filter(o => o.s.arrive).map(({ day, s }) => { const tz = day.tz || tzGuess;
+      return event(s.id, at(day.date, s.arrive, tz), at(day.date, s.depart && toMin(s.depart) >= toMin(s.arrive) ? s.depart : s.arrive, tz), s.name + aiMark(s), s); });
+    // Deadlines: 15 minutes at 9 a.m. on the book-by date (home time), or at the moment free
+    // cancellation ends. The reminder comes a day before, or an hour before when less is left.
+    const homeTZ = RT.dayTZ(trip.days[0]) || tzGuess, dues = [];
+    RT.bookingItems(trip, now).forEach(x => { const [cd, ct] = x.cancel.split("T");
+      if (x.by && x.state !== "overdue") dues.push({ uid: `${x.s.id}-book`, iso: x.by, hm: "09:00", tz: homeTZ, what: `Book by today: ${x.s.name}${aiMark(x.s)}`, s: x.s });
+      if (x.cancel) dues.push({ uid: `${x.s.id}-cancel`, iso: cd, hm: ct || "09:00", tz: x.tz || tzGuess, what: `Free cancellation ends${ct ? "" : " today"}: ${x.s.name}${aiMark(x.s)}`, s: x.s }); });
+    dues.forEach(x => { x.when = instantAt(x.iso, x.hm, x.tz); });
+    dues.sort((a, b) => a.when - b.when || (a.uid < b.uid ? -1 : 1));
+    dues.forEach(x => { const start = at(x.iso, x.hm, x.tz), late = new Date(+x.when + 9e5);
+      const end = start.endsWith("Z") ? utc(late) : `${localISO(late).replace(/-/g, "")}T${String(late.getHours()).padStart(2, "0")}${String(late.getMinutes()).padStart(2, "0")}00`;
+      ev.push(event(x.uid, start, end, x.what, x.s, ["BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${icsEsc(x.what)}`, `TRIGGER:${x.when - now > 864e5 ? "-P1D" : "-PT1H"}`, "END:VALARM"])); });
     return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//road-trip-planner//EN", ...ev, "END:VCALENDAR", ""].join("\r\n");
   };
   RT.kmlDay = (trip, i, route) => {

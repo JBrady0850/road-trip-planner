@@ -1,7 +1,9 @@
 """Load and validate a trip file (JSON). The trip file is the single source of truth."""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
@@ -29,6 +31,10 @@ class Stop:
     timed_entry: time | None = None
     booking_url: str | None = None
     notes: str | None = None
+    id: str = ""  # permanent; the calendar event ID
+    booked: bool = False
+    book_by: date | None = None
+    cancel_by: date | datetime | None = None  # a date alone lasts to the end of that day
 
     @property
     def has_coords(self) -> bool:
@@ -78,6 +84,28 @@ def _t(value):
     return datetime.strptime(value, "%H:%M").time()
 
 
+def _cancel(value):
+    if value in (None, ""):
+        return None
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M") if "T" in value else date.fromisoformat(value)
+
+
+def _give_ids(days: list[Day]) -> None:
+    """Keep the ids the app saved. A file without them gets ids made from each stop's name
+    and address, which stay the same when stops move and the file is exported again."""
+    seen: set[str] = set()
+    for day in days:
+        for s in day.stops:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", s.id) or s.id in seen:
+                n = 1
+                while True:
+                    s.id = hashlib.sha256(f"{s.name}|{s.address}|{n}".encode()).hexdigest()[:24]
+                    if s.id not in seen:
+                        break
+                    n += 1
+            seen.add(s.id)
+
+
 def _stop(d: dict) -> Stop:
     for key in ("name", "address"):
         if not d.get(key):
@@ -88,6 +116,8 @@ def _stop(d: dict) -> Stop:
         arrive=_t(d.get("arrive")), depart=_t(d.get("depart")),
         checkin=bool(d.get("checkin", False)), timed_entry=_t(d.get("timed_entry")),
         booking_url=d.get("booking_url"), notes=d.get("notes"),
+        id=str(d.get("id") or ""), booked=d.get("booked") is True,
+        book_by=date.fromisoformat(d["book_by"]) if d.get("book_by") else None, cancel_by=_cancel(d.get("cancel_by")),
     )
 
 
@@ -126,5 +156,6 @@ def load(path: str | Path) -> Trip:
                         tz=d.get("tz", default_tz), stops=stops))
     if not days:
         raise ValueError("trip has no days")
+    _give_ids(days)
     return Trip(name=meta.get("name", "Road Trip"), traveler=meta.get("traveler", "Traveler"),
                 days=days, rules=rules, map_url=meta.get("map_url"))

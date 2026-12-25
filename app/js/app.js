@@ -6,7 +6,7 @@
   const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const DIETS = ["No restriction","Low carb or carnivore","Vegetarian","Vegan","Gluten free","Seafood friendly"];
   const HINT_TRIP = "rtp:tripHint";
-  const APP_VERSION = "0.8.6";
+  const APP_VERSION = "0.8.7";
   const REPO = "https://github.com/JBrady0850/road-trip-planner";
   const ICONS = new Set(RT.INTERESTS.map(i => i[0]));
   const icon = (k, cls = "ico") => ICONS.has(k) || k === "feedback" || k === "route" || k === "pin" ? `<svg class="${cls}" aria-hidden="true"><use href="#i-${k}"></use></svg>` : "";
@@ -89,6 +89,16 @@
       + `<select data-tpart="h" aria-label="${esc(label)}, hour">${hours}</select>`
       + `<select data-tpart="m" aria-label="${esc(label)}, minutes">${mm}</select>`
       + `<select data-tpart="ap" aria-label="${esc(label)}, AM or PM">${opt("AM", "AM", ap === "AM")}${opt("PM", "PM", ap === "PM")}</select></span>`, "tfield");
+  };
+  /* A date is a month and a day from the app's own dropdowns, for the same reason. The months
+     run from this one to the month of the stop (`until`), and always hold the saved date. */
+  const dateSel = (label, value, until) => {
+    const now = new Date(), months = [], cur = (value || "").slice(0, 7), day = (value || "").slice(8, 10);
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`, list = [today, cur, (until || "").slice(0, 7)].filter(Boolean).sort();
+    for (let [y, m] = list[0].split("-").map(Number); months.length < 60; m === 12 ? (y++, m = 1) : m++) { const k = `${y}-${String(m).padStart(2, "0")}`; months.push(k); if (k >= list[list.length - 1]) break; }
+    const opt = (v, t, on) => `<option value="${v}"${on ? " selected" : ""}>${t}</option>`;
+    return field(label, `<span class="dsel" role="group" aria-label="${esc(label)}"><select data-dpart="m" aria-label="${esc(label)}, month">${opt("", "Month", !cur)}${months.map(k => opt(k, `${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)}`, k === cur)).join("")}</select>`
+      + `<select data-dpart="d" aria-label="${esc(label)}, day">${opt("", "Day", !day)}${Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, "0")).map(x => opt(x, +x, x === day)).join("")}</select></span>`, "dfield");
   };
   const num = (path, v, attrs = "") => `<input type="number" data-bind="${path}" value="${esc(v)}" ${attrs}>`;
   const getPath = p => p.split(".").reduce((o, k) => o?.[k], st);
@@ -551,6 +561,8 @@
       <div class="row" style="margin-top:8px"><button class="btn" data-act="${mode === "plan" ? "uqBuild" : "uqAdd"}" ${n ? "" : "disabled"}>${mode === "plan" ? "Build my unique trip" : "Add my picks to the trip"}${n ? ` (${n})` : ""}</button></div>
       ${mode === "plan" ? `<p class="small muted">The area with the most picks becomes your base. Picks within a day trip of it join the itinerary; any others are listed on the itinerary page.</p>` : `<p class="small muted">Places go to your free days first, then to the days with the fewest stops. Experiences join the trip's list of unique experiences.</p>`}</div>`;
   }
+  // A missing booking is the traveler's to make, so it never goes to the AI as a problem.
+  const aiCanFix = f => f.level !== "INFO" && f.check !== "booking";
   function vTrip() {
     const t = st.trip;
     if (!t) return `<h1>Trip</h1><div class="card"><p>No trip yet. Answer three questions and pick a destination, or open a saved trip file.</p><div class="row"><button class="btn" data-act="go" data-t="interview">Plan a trip</button><label class="btn ghost">Load trip file<input type="file" accept=".json,application/json" data-act="loadTrip" hidden></label></div></div>`;
@@ -560,8 +572,8 @@
     const labels = new Map(st.busy ? [] : f.map(x => [x, x.level === "INFO" ? "" : RT.quickFixLabel(t, x, st.profile, st.routes)])), fixLabel = x => labels.get(x) || "", simple = f.filter(x => fixLabel(x)).length;
     const aiOn = AIS.aiReady(st.profile), aiName = AIS.AI[AIS.aiProvider(st.profile)].short;
     const findRow = x => { const k = esc(RT.findingKey(x)), lab = fixLabel(x);
-      return `<div class="finding ${x.level}"><div class="grow"><span class="lvl ${x.level}">${x.level}</span>${esc(x.day)} | ${esc(x.check)}: ${esc(x.msg)}</div>${x.level === "INFO" ? "" : `<div class="row finding-act noprint">${lab ? `<button class="btn ghost" data-act="qfix" data-k="${k}" ${st.busy ? "disabled" : ""}>${esc(lab)}</button>` : ""}<button class="btn ghost" data-act="override" data-k="${k}" title="Keep it as it is. The plan check stops counting it; Undo brings it back.">Override</button></div>`}</div>`; };
-    const fixBar = st.busy || (!errs && !warns && !st.aiUndo) ? "" : `<div class="row fixbar noprint">${simple > 1 ? `<button class="btn" data-act="fixAll">Fix all simple problems (${simple})</button>` : ""}${aiOn && (errs || warns) ? `<button class="btn ${simple > 1 ? "ghost" : ""}" data-act="aiFix">Fix the problems with AI (${esc(aiName)})</button>` : ""}${t.createdBy === "ai" && errs ? `<button class="btn ghost" data-act="scheduleAI">Let the app schedule it</button>` : ""}${st.aiUndo && st.aiUndo.after === t ? `<button class="btn ghost" data-act="aiUndo">Undo the AI fix</button>` : ""}</div>
+      return `<div class="finding ${x.level}"><div class="grow"><span class="lvl ${x.level}">${x.level}</span>${esc(x.day)} | ${esc(x.check)}: ${esc(x.msg)}</div>${x.level === "INFO" ? "" : `<div class="row finding-act noprint">${x.check === "booking" ? `<button class="btn ghost" data-act="go" data-t="budget">Open the booking checklist</button>` : ""}${lab ? `<button class="btn ghost" data-act="qfix" data-k="${k}" ${st.busy ? "disabled" : ""}>${esc(lab)}</button>` : ""}<button class="btn ghost" data-act="override" data-k="${k}" title="Keep it as it is. The plan check stops counting it; Undo brings it back.">Override</button></div>`}</div>`; };
+    const fixBar = st.busy || (!errs && !warns && !st.aiUndo) ? "" : `<div class="row fixbar noprint">${simple > 1 ? `<button class="btn" data-act="fixAll">Fix all simple problems (${simple})</button>` : ""}${aiOn && f.some(aiCanFix) ? `<button class="btn ${simple > 1 ? "ghost" : ""}" data-act="aiFix">Fix the problems with AI (${esc(aiName)})</button>` : ""}${t.createdBy === "ai" && errs ? `<button class="btn ghost" data-act="scheduleAI">Let the app schedule it</button>` : ""}${st.aiUndo && st.aiUndo.after === t ? `<button class="btn ghost" data-act="aiUndo">Undo the AI fix</button>` : ""}</div>
       ${!aiOn && errs ? `<p class="small muted">With an AI key in Settings, the AI can try to fix these problems for you. <button class="btn small ghost" data-act="go" data-t="settings">Set it up in Settings</button></p>` : ""}`;
     const routed = t.days.filter(d => st.routes[d.date]).length;
     const near = t.base ? RT.nearbyDestinations(t, RT_CATALOG, st.profile).slice(0, 6) : [];
@@ -609,6 +621,7 @@
   }
 
   // ---------- navigate ----------
+  const CAL_NOTE = "The calendar file holds every timed stop, plus a reminder for each open booking deadline. After a change, download and import it again: each stop keeps its own event ID, so a calendar app can match it to the event it already has. Delete by hand the events of stops you removed or bookings you finished, and any events you imported from version 0.8.6 or earlier.";
   function vNavigate() {
     const t = st.trip; if (!t) return noTrip();
     return `<h1>Navigate</h1>
@@ -622,6 +635,7 @@
         <button class="btn ghost" data-act="dlCsv">My Maps stops (.csv)</button>
         <button class="btn ghost" data-act="dlKml">Route layers (.kml)</button>
         <button class="btn ghost" data-act="dlLinks">Links sheet (.html)</button></div>
+        <p class="small muted">${CAL_NOTE}</p>
         <p class="small muted">Google My Maps: create a map, import the CSV for pins, then import each day's KML as its own layer to draw the driving routes (check drive times first: <button class="btn small ghost" data-act="routeAll">Check drive times</button>). The Google Maps phone app does not show My Maps routes, so use the links above on the road.</p></div>`;
   }
   const noTrip = () => `<div class="card"><p>There is no trip yet. Plan one, then come back to this step.</p><div class="row"><button class="btn" data-act="go" data-t="interview">Plan a trip</button><label class="btn ghost">Load trip file<input type="file" accept=".json,application/json" data-act="loadTrip" hidden></label></div></div>`;
@@ -641,19 +655,30 @@
   }
 
   // ---------- budget and booking ----------
+  const bookInfo = x => `<span class="booktag ${x.state}">${x.label}</span> ${esc([x.byText, x.cancelText].filter(Boolean).join(" "))}`;
+  function bookRow(x) {
+    const s = x.s, link = /^https?:\/\//i.test(s.booking_url || ""), [cd, ct] = x.cancel.split("T"), at = `${x.di}.${x.si}`;
+    const what = x.type === "hotel" ? `Hotel: ${esc(s.name)}, night of ${U.dayLabel(x.d.date)}` : `${esc(s.name)}, ${U.dayLabel(x.d.date)}${s.timed_entry ? ` (entry ${U.hm12(s.timed_entry)})` : ""}`;
+    const go = link || x.type === "hotel" ? `<a class="booklink" href="${esc(link ? s.booking_url : RT.lodgingSearchUrl(st.profile.lodging.brand, s.address))}" target="_blank" rel="noopener">${x.type !== "hotel" ? "book" : link ? "book or search" : "search hotels"}</a>` : "";
+    return `<li data-book="${at}"><div class="bookrow"><label><input type="checkbox" class="bookbox" ${s.booked ? "checked" : ""}><span>${what}</span></label>${go}</div>
+      <div class="small bookinfo">${bookInfo(x)}</div>
+      <details class="more"><summary>Dates</summary><div class="row">
+        <div class="bookdate" data-datebook="book_by">${dateSel("Book by", s.book_by, x.d.date)}</div>
+        <div class="bookdate" data-datebook="cancel_by">${dateSel("Free cancellation ends", cd, x.d.date)}${timeSel("At this time (optional)", "timebook", at, ct, { optional: true })}</div></div></details></li>`;
+  }
   function vBudget() {
     const t = st.trip; if (!t) return noTrip();
     const b = RT.budget(t, st.profile, st.routes); const over = b.total[1] - b.cap;
-    const book = []; t.days.forEach(d => d.stops.forEach((s, i) => { if ((s.type === "Hotel" || s.checkin) && i === d.stops.length - 1 && !book.some(x => x.s.address === s.address && x.type === "hotel" && x.d === d)) book.push({ type: "hotel", d, s }); if (s.timed_entry || (s.booking_url && s.type !== "Hotel")) book.push({ type: "ticket", d, s }); }));
     return `<h1>Budget and booking</h1>
       <div class="card"><h2>Budget estimate</h2><div class="tablewrap"><table><tr><th>Category</th><th>Low</th><th>High</th><th>Basis</th></tr>
       ${b.lines.map(l => `<tr><td>${l[0]}</td><td>${money(l[1])}</td><td>${money(l[2])}</td><td class="small muted">${esc(l[3])}</td></tr>`).join("")}
       <tr><th>Total</th><th>${money(b.total[0])}</th><th>${money(b.total[1])}</th><td class="small">${b.routed ? "routed miles" : `estimated miles <button class="btn small ghost" data-act="routeAll">Check drive times</button>`}</td></tr></table></div>
       <p class="${over > 0 ? "lvl WARN" : "small"}">${over > 0 ? `High estimate is ${money(over)} over your ${money(b.cap)} cap.` : `Within your ${money(b.cap)} cap.`}</p>
       <p class="small muted">Estimates only. Replace with real hotel rates and admission prices before you book.</p></div>
-      <div class="card"><h2>Booking checklist</h2><p class="small muted">You book. The app never reserves or pays.</p><ul>
-      ${book.map(x => x.type === "hotel" ? `<li>☐ Hotel: ${esc(x.s.name)}, night of ${U.dayLabel(x.d.date)} · ${/^https?:\/\//i.test(x.s.booking_url || "") ? `<a href="${esc(x.s.booking_url)}" target="_blank" rel="noopener">book or search</a>` : `<a href="${esc(RT.lodgingSearchUrl(st.profile.lodging.brand, x.s.address))}" target="_blank" rel="noopener">search hotels</a>`}</li>` : `<li>☐ ${esc(x.s.name)}, ${U.dayLabel(x.d.date)}${x.s.timed_entry ? ` (entry ${U.hm12(x.s.timed_entry)})` : ""} ${/^https?:\/\//i.test(x.s.booking_url || "") ? `· <a href="${esc(x.s.booking_url)}" target="_blank" rel="noopener">book</a>` : ""}</li>`).join("")}</ul>
-      ${fishingOn() && fishLinks(t.states || []) ? `<div class="fish-license small">☐ Buy online: ${fishLinks(t.states || [])}</div>` : ""}
+      <div class="card"><h2>Booking checklist</h2><p class="small muted">You book. The app never reserves or pays. Tick each one when it is booked. Under <b>Dates</b>, set when to book by and when free cancellation ends.</p><ul class="booklist">
+      ${RT.bookingItems(t).map(bookRow).join("")}
+      ${fishingOn() && fishLinks(t.states || []) ? `<li class="fish-license small"><div class="bookrow"><input type="checkbox" class="bookbox" data-license="1" aria-label="Fishing license bought" ${t.fishing_license === true ? "checked" : ""}><span>Buy online: ${fishLinks(t.states || [])}</span></div></li>` : ""}</ul>
+      <div class="row"><button class="btn ghost" data-act="dlIcs">Calendar (.ics) with reminders</button></div><p class="small muted">${CAL_NOTE}</p>
       <p class="small muted">To add a booking link, open the itinerary, tap <b>Edit</b> on the stop, and fill in <b>Booking link</b>. <button class="btn small ghost" data-act="go" data-t="trip">Open the itinerary</button></p></div>`;
   }
 
@@ -780,7 +805,7 @@
 
   // A trip the checker cannot read (a damaged file) shows one error instead of a blank page.
   function runCheck() { if (!st.trip) return;
-    try { RT.markLegacyAI(st.trip); stampTZ(st.trip); st.findings = RT.checkTrip(st.trip, st.profile, st.routes); }
+    try { RT.tidyStops(st.trip); RT.markLegacyAI(st.trip); stampTZ(st.trip); st.findings = RT.checkTrip(st.trip, st.profile, st.routes); }
     catch (e) { st.findings = [{ level: "ERROR", day: "", date: "", check: "file", msg: `the plan check could not read this trip (${e.message}). Open a saved trip file, or Clear trip under Tools.`, subject: "" }]; } }
   function setHome(h) { st.profile.home = h; st.recs = []; toast(`Starting from ${h.label}`); render(); }
   // After a draft: routed drive times, then re-timed stops, in one pass. Fails soft offline.
@@ -984,7 +1009,7 @@
     up: el => move(+el.dataset.d, +el.dataset.s, -1), down: el => move(+el.dataset.d, +el.dataset.s, 1),
     del: el => { const d = st.trip.days[+el.dataset.d]; if (d.stops.length <= 2) { toast("A day needs a start and an end"); return; } d.stops.splice(+el.dataset.s, 1); delete st.routes[d.date]; runCheck(); render(); },
     addStop: el => { const di = +el.dataset.d; searchInto($(`#add-${di}`).value, `#addres-${di}`, r => { const d = st.trip.days[di]; d.stops.splice(d.stops.length - 1, 0, RT.mkStop(r.label.split(",")[0], r.label.split(",").slice(0, 4).join(","), r.lat, r.lon, { type: "Stop" })); delete st.routes[d.date]; runCheck(); render(); }); },
-    addDay: () => { const t = st.trip, last = t.days[t.days.length - 1], end = last.stops[last.stops.length - 1]; t.days.push({ date: U.addDays(last.date, 1), title: "New day", tz: last.tz, stops: [JSON.parse(JSON.stringify(end)), JSON.parse(JSON.stringify(end))] }); runCheck(); render(); },
+    addDay: () => { const t = st.trip, last = t.days[t.days.length - 1], end = last.stops[last.stops.length - 1]; t.days.push({ date: U.addDays(last.date, 1), title: "New day", tz: last.tz, stops: [RT.copyStop(end), RT.copyStop(end)] }); runCheck(); render(); },
     share: async () => { const text = linksText(); if (navigator.share) { try { await navigator.share({ title: st.trip.name, text }); return; } catch (e) { if (e.name === "AbortError") return; } } location.href = `mailto:?subject=${encodeURIComponent(st.trip.name)}&body=${encodeURIComponent(text.slice(0, 1800))}`; },
     dlIcs: () => { stampTZ(st.trip); download(`${slug(st.trip.name)}.ics`, RT.ics(st.trip), "text/calendar"); },
     dlCsv: () => download(`${slug(st.trip.name)}-mymaps.csv`, RT.csv(st.trip), "text/csv"),
@@ -1019,11 +1044,11 @@
      plan; the app routes and checks it again. Undo the AI fix restores the plan before. */
   async function aiFix(auto) {
     const t0 = st.trip; if (!t0) return;
-    const before = st.findings.filter(f => f.level !== "INFO" && !RT.isOverridden(t0, f)).length, who = AIS.AI[AIS.aiProvider(st.profile)].short;
+    const before = st.findings.filter(f => aiCanFix(f) && !RT.isOverridden(t0, f)).length, who = AIS.AI[AIS.aiProvider(st.profile)].short;
     const msg = `${auto ? "The draft has problems. " : ""}Asking ${who} to fix ${before} problem${before === 1 ? "" : "s"}…`; st.busy = msg; render();
     try {
       // Problems the traveler overrode are theirs to keep, so the AI never sees them.
-      const t = await RT.services.aiFix(st.profile, t0, st.findings.filter(f => !RT.isOverridden(t0, f)), st.routes);
+      const t = await RT.services.aiFix(st.profile, t0, st.findings.filter(f => aiCanFix(f) && !RT.isOverridden(t0, f)), st.routes);
       if (moved(t0, msg)) return; // the traveler moved on meanwhile
       readable(t);
       st.aiUndo = { trip: t0, routes: st.routes, after: t }; st.trip = t; st.routes = {}; st.busy = ""; runCheck(); render();
@@ -1114,13 +1139,32 @@ ${fishingOn() && fishLinks(t.states || []) ? `<h2>Fishing licenses</h2><p>Buy on
   function timePicked(sel) {
     const g = sel.closest(".tsel"); if (!g) return; const v = timeOf(g);
     if (g.dataset.timetrip) { const ks = g.dataset.timetrip.split("."), last = ks.pop(), o = ks.reduce((x, k) => x && x[k], st.trip); if (!o || (o[last] || "") === v) return;
-      o[last] = v; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; persist(); return; }
+      o[last] = v; if (ks[0] === "days") delete st.routes[st.trip.days[+ks[1]].date]; if (last === "timed_entry") runCheck(); persist(); return; }
     const path = g.dataset.timebind; if (!path || !v || String(getPath(path) ?? "") === v) return; // a profile time is never blank
     setPath(path, v); if (g.dataset.live) { st.recs = []; const o = $("#cruiseOut"); if (o) o.innerHTML = cruiseOut(); } persist();
   }
+  /* A tick or a date on the booking checklist saves at once. Only the line under it changes:
+     the row keeps its place and its dropdowns until the page is opened again. */
+  function bookPicked(row, el) {
+    const [di, si] = row.dataset.book.split(".").map(Number), s = st.trip && st.trip.days[di] && st.trip.days[di].stops[si]; if (!s) return;
+    const g = el.closest("[data-datebook]");
+    if (!g) { if (el.checked) s.booked = true; else delete s.booked; }
+    else {
+      const m = g.querySelector("[data-dpart=m]"), d = g.querySelector("[data-dpart=d]"), clock = g.querySelector(".tsel"), k = g.dataset.datebook;
+      if (el === m && !m.value) { d.value = ""; if (clock) clock.querySelector("[data-tpart=h]").value = ""; }
+      if (m.value && d.value) {
+        const [y, mo] = m.value.split("-").map(Number), last = new Date(Date.UTC(y, mo, 0)).getUTCDate(); if (+d.value > last) d.value = String(last);
+        const t = clock ? timeOf(clock) : ""; s[k] = `${m.value}-${d.value}${t ? `T${t}` : ""}`;
+      } else delete s[k];
+    }
+    const x = RT.bookingItems(st.trip).find(i => i.s === s), info = row.querySelector(".bookinfo"); if (info) info.innerHTML = x ? bookInfo(x) : "";
+    runCheck(); persist();
+  }
   view.addEventListener("change", e => {
     fbInput(e);
-    const el = e.target;
+    const el = e.target, row = el.closest("[data-book]");
+    if (row) { bookPicked(row, el); return; }
+    if (el.dataset.license) { if (el.checked) st.trip.fishing_license = true; else delete st.trip.fishing_license; persist(); return; }
     if (el.dataset.tpart) { timePicked(el); return; }
     if (el.dataset.recday != null && st.rec) st.rec.picked.set(el.dataset.recday, +el.value);
     if (el.dataset.where) { const cruise = el.value === "@cruise"; st.profile.cruise.on = cruise; if (!cruise) st.profile.destState = el.value; st.recs = [];

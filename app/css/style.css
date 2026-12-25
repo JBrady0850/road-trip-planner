@@ -272,3 +272,25 @@ main:focus { outline: none; }
   .chip, .btn, .btn.small, .theme-sel, details.more > summary { min-height: 44px; }
   input[type=checkbox] { width: 22px; height: 22px; }
 }
+
+/* 0.8.7: booking checklist with real 44 px tick boxes, due labels, and date dropdowns */
+.booklist { list-style: none; margin: 0 0 10px; padding: 0; }
+.booklist li { padding: 6px 0; border-top: 1px solid var(--line); }
+.bookrow { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.bookrow label { display: flex; align-items: center; gap: 4px; flex: 1 1 240px; min-width: 0; cursor: pointer; }
+.bookrow span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.bookrow input.bookbox { appearance: none; -webkit-appearance: none; flex: 0 0 44px; width: 44px; height: 44px; margin: 0; display: grid; place-content: center; background: none; cursor: pointer; }
+.bookbox::before { content: ""; width: 24px; height: 24px; box-sizing: border-box; border: 2px solid var(--muted); border-radius: 6px; background: var(--bg); }
+.bookbox:checked::before { content: "\2713"; border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font: 700 18px/20px system-ui, sans-serif; text-align: center; }
+.bookbox:focus-visible { outline: 3px solid var(--info); outline-offset: -6px; border-radius: 10px; }
+.booklink { display: inline-flex; align-items: center; min-height: 44px; margin-left: 48px; }
+.bookinfo, .booklist details { margin: 0 0 0 48px; }
+.booktag:empty { display: none; }
+.booktag { display: inline-block; font-weight: 700; border-radius: 999px; padding: 1px 9px; border: 1px solid currentColor; }
+.booktag.overdue { color: var(--err); } .booktag.soon { color: var(--warn); } .booktag.booked { color: var(--ok); }
+.booklist .row { align-items: flex-start; }
+.bookdate { flex: 1 1 240px; min-width: 0; }
+.field.dfield { min-width: 0; } .dsel { display: flex; gap: 6px; } .dsel select { flex: 1 1 0; min-width: 0; } .dsel select:first-child { flex-grow: 1.6; }
+.dsel select, .bookdate .tsel select { min-height: 44px; }
+@media (max-width: 640px) { .booklist details { margin-left: 0; } .booklist details > summary { margin-left: 48px; } }
+@media (min-width: 641px) { .booklink { margin-left: 0; } }

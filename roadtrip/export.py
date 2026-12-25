@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import csv
 import html
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -87,24 +87,55 @@ def route_kml(trip: Trip, day_index: int, route: DayRoute) -> str:
             f"{marks}</Document></kml>")
 
 
-def ics(trip: Trip) -> str:
-    """iCalendar with one event per timed stop, written in UTC so every calendar app
-    shows the right local time."""
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+def _deadlines(trip: Trip, now: datetime) -> list[tuple]:
+    """Open booking deadlines as (start, event id, summary, stop), nearest first: 9 a.m. home
+    time on the book-by date of a stop not booked yet, and the moment free cancellation
+    ends. Dates that have passed are left out."""
+    home = ZoneInfo(trip.days[0].tz)
+    out = []
+    for day in trip.days:
+        tz = ZoneInfo(day.tz)
+        for s in day.stops:
+            if s.book_by and not s.booked and s.book_by >= now.astimezone(home).date():
+                out.append((datetime.combine(s.book_by, time(9), home), f"{s.id}-book", f"Book by today: {s.name}", s))
+            if s.cancel_by:
+                timed = isinstance(s.cancel_by, datetime)
+                ends = s.cancel_by.replace(tzinfo=tz) if timed else datetime.combine(s.cancel_by, time(23, 59), tz)
+                if now <= ends:
+                    start = ends if timed else datetime.combine(s.cancel_by, time(9), tz)
+                    out.append((start, f"{s.id}-cancel", f"Free cancellation ends{'' if timed else ' today'}: {s.name}", s))
+    return sorted(((start.astimezone(timezone.utc), *rest) for start, *rest in out), key=lambda x: x[:2])
+
+
+def ics(trip: Trip, now: datetime | None = None) -> str:
+    """iCalendar with one event per timed stop, then one with a reminder for each open
+    booking deadline, written in UTC so every calendar app shows the right local time.
+    Event IDs are the stops' permanent ids, the same as in the browser app, and SEQUENCE
+    is the export time in seconds since 2020, so a later file outranks an earlier one."""
+    now = now or datetime.now(timezone.utc)
+    seq = int((now - datetime(2020, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+    def utc(d: datetime) -> str:
+        return d.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    def esc(x: str) -> str:
+        return x.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
+
+    def event(uid: str, start: datetime, end: datetime, summary: str, s, alarm=()) -> str:
+        return "\r\n".join([
+            "BEGIN:VEVENT", f"UID:{uid}@road-trip-planner", f"DTSTAMP:{utc(now)}", f"LAST-MODIFIED:{utc(now)}", f"SEQUENCE:{seq}",
+            f"DTSTART:{utc(start)}", f"DTEND:{utc(end)}", f"SUMMARY:{esc(summary)}", f"LOCATION:{esc(s.address)}", *alarm, "END:VEVENT"])
+
     ev = []
-    for n, day, s in trip.all_stops():
+    for _, day, s in trip.all_stops():
         if not s.arrive:
             continue
         tz = ZoneInfo(day.tz)
-        start = datetime.combine(day.date, s.arrive, tz).astimezone(timezone.utc)
-        end_t = s.depart or s.arrive
-        end = datetime.combine(day.date, end_t, tz).astimezone(timezone.utc)
-        if end < start:
-            end = start
-        def esc(x: str) -> str:
-            return x.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
-        ev.append("\r\n".join([
-            "BEGIN:VEVENT", f"UID:{day.date.isoformat()}-{n}@road-trip-planner-agent", f"DTSTAMP:{stamp}",
-            f"DTSTART:{start.strftime('%Y%m%dT%H%M%SZ')}", f"DTEND:{end.strftime('%Y%m%dT%H%M%SZ')}",
-            f"SUMMARY:{esc(s.name)}", f"LOCATION:{esc(s.address)}", "END:VEVENT"]))
-    return "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//road-trip-planner-agent//EN", *ev, "END:VCALENDAR"]) + "\r\n"
+        start = datetime.combine(day.date, s.arrive, tz)
+        end = datetime.combine(day.date, s.depart or s.arrive, tz)
+        ev.append(event(s.id, start, max(start, end), s.name, s))
+    for start, uid, summary, s in _deadlines(trip, now):
+        trigger = "-P1D" if start - now > timedelta(days=1) else "-PT1H"
+        ev.append(event(uid, start, start + timedelta(minutes=15), summary, s,
+                        ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{esc(summary)}", f"TRIGGER:{trigger}", "END:VALARM"]))
+    return "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//road-trip-planner//EN", *ev, "END:VCALENDAR"]) + "\r\n"

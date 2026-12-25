@@ -8,7 +8,8 @@ Planned for later versions, in suggested order:
 2. **Fuel prices:** weekly regional retail gasoline prices from the EIA open data API
    (free key) instead of a typed price.
 3. **GPX export** for offline navigation apps.
-4. **Scheduled reminders:** a GitHub Actions workflow that emails a pre-trip reminder
+4. **Scheduled reminder emails** (the calendar file has carried reminders for booking
+   deadlines since v0.8.7): a GitHub Actions workflow that emails a pre-trip reminder
    48 hours before departure and a morning brief each trip day, with credentials in
    GitHub Secrets.
 5. **Claude skill package:** the master prompt and engine packaged as a Claude skill

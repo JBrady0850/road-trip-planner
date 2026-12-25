@@ -221,16 +221,26 @@ Current trip: ${JSON.stringify(slim)}
 JSON shape: {"name": str, "states": [two-letter codes], "days": [{"date": "YYYY-MM-DD", "title": str, "stops": [{"name": str, "address": str, "lat": number, "lon": number, "type": str, "arrive": "HH:MM" or "", "depart": "HH:MM" or "", "checkin": bool, "timed_entry": "HH:MM" or "", "minutes": number, "notes": str}]}]}.`;
     const json = jsonIn(await S.aiText(profile, sys, want));
     if (!json || !Array.isArray(json.days) || json.days.length !== n) throw new Error(`the AI answer changed the trip to ${Array.isArray(json.days) ? json.days.length : 0} days instead of ${n}; try again`);
-    const by = S.aiBy(profile), old = new Map(trip.days.flatMap(d => d.stops).map(s => [stopKey(s), s]));
+    const by = S.aiBy(profile), raw = json.days.map((d, i) => aiStops(d, i));
+    // Pair each stop in the answer with one stop of the old plan: the start with the start,
+    // the end with the end (a hotel is often both), then the same day, then any other day.
+    const taken = new Set(), pairs = raw.map(() => []);
+    const free = (list, s) => list.filter(x => !taken.has(x) && stopKey(x) === stopKey(s));
+    const take = (i, k, x) => { if (x && !pairs[i][k]) { pairs[i][k] = x; taken.add(x); } };
+    raw.forEach((list, i) => { const was = trip.days[i].stops, z = list.length - 1;
+      take(i, 0, free(was.slice(0, 1), list[0])[0]); take(i, z, free(was.slice(1), list[z]).pop());
+      list.forEach((s, k) => { if (!pairs[i][k]) { const f = free(was, s); take(i, k, f.includes(was[k]) ? was[k] : f[0]); } }); });
+    const all = trip.days.flatMap(d => d.stops);
+    raw.forEach((list, i) => list.forEach((s, k) => { if (!pairs[i][k]) take(i, k, free(all, s)[0]); }));
     const days = json.days.map((d, i) => {
-      const was = trip.days[i], stops = aiStops(d, i).map((s, k) => {
+      const was = trip.days[i], stops = raw[i].map((s, k) => {
         // The same place (name and location) keeps everything the traveler had: address,
         // booking link, timed entry, notes, check-in, and its own marks. Only its times
-        // change. The same spot in the same day is matched first (a hotel is listed at the
-        // end of one day and the start of the next).
-        const key = stopKey(s), at = was.stops[k];
-        const prev = at && stopKey(at) === key ? at : was.stops.find(x => stopKey(x) === key) || old.get(key);
-        if (prev) return { ...JSON.parse(JSON.stringify(prev)), arrive: s.arrive, depart: s.depart, checkin: s.checkin == null ? !!prev.checkin : s.checkin, minutes: s.minutes || prev.minutes || 0 };
+        // change. A place moved to another day is no longer marked booked, and a second
+        // visit is a copy with an id and a booking of its own.
+        const pair = pairs[i][k], prev = pair ? JSON.parse(JSON.stringify(pair)) : (x => x && RT.copyStop(x))(all.find(x => stopKey(x) === stopKey(s)));
+        if (pair && !was.stops.includes(pair)) delete prev.booked;
+        if (prev) return { ...prev, arrive: s.arrive, depart: s.depart, checkin: s.checkin == null ? !!prev.checkin : s.checkin, minutes: s.minutes || prev.minutes || 0 };
         return RT.mkStop(s.name, s.address, s.lat, s.lon, { ...s, ai: !isHome(s, profile), aiBy: by }); });
       const same = stops.length === was.stops.length && stops.every((s, k) => stopKey(s) === stopKey(was.stops[k]));
       const day = { ...was, title: str(d.title, 120) || was.title, stops };
